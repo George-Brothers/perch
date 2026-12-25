@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let items = await engine.rescan()
             // The drawer may have been turned off during the scan.
             guard preferences.drawerEnabled, !MenuBarGeometry.isMenuOpen() else { return }
-            await images.capture(items.filter { $0.section != .notShowing && images.needsCapture($0) })
+            await images.capture(items.filter { $0.section != .notShowing && images.needsCapture($0) }) { !engine.isArranging }
         }
         menuBar.beforeFirstHide = captureVisible
         menuBar.$visibility
@@ -319,19 +319,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private var isQuitting = false
-
     /// When Spotlight last opened an icon, so the reopen that comes with it
     /// doesn't also show Settings.
     private var openedFromSpotlight: Date?
 
-    /// Moves under way (a second at most) finish before Perch quits.
+    /// A move under way finishes before Perch quits: an icon must not be left in the air.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard engine != nil, !isQuitting, engine.isArranging else { return .terminateNow }
-        isQuitting = true
+        guard engine != nil, engine.isArranging else { return .terminateNow }
+        // Asked twice: the first time answers for both.
+        guard !engine.isStopping else { return .terminateLater }
+        engine.isStopping = true
         Task { @MainActor in
             let started = Date()
-            while engine.isArranging, Date().timeIntervalSince(started) < 3 {
+            while engine.isArranging, Date().timeIntervalSince(started) < 5 {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             sender.reply(toApplicationShouldTerminate: true)

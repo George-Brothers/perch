@@ -7,7 +7,7 @@ Perch is a light menu bar manager for macOS. The goal: the menu bar macOS should
 1. **Do nothing until something changes.** No timers, no background screenshots. Perch reacts to what macOS already announces: an app opening or quitting, a display change, wake, unlock, a click.
 2. **Improve the menu bar, never take from it.** By default Perch adds nothing you can see to the menu bar; a thin line or a small icon are options.
 3. **No surprise permissions.** Accessibility is required. Screen Recording is opt-in, behind a switch, with an explanation first.
-4. **Never get in the way of the mouse.** Moves and clicks are addressed to an icon's own window. The pointer never moves, for a move or a click. Your own clicks during a move wait until the icon is dropped (under a tenth of a second), then go through. Perch waits while a menu is open or a mouse button is down.
+4. **Never get in the way of the mouse.** Moves and clicks are addressed to an icon's own window. The pointer never moves, for a move or a click. Your own clicks and drags during a move wait until the icon is dropped (under a tenth of a second), then go through. Perch waits while a menu is open or a mouse button is down, and moves you didn't ask for wait until you pause typing and clicking.
 
 **Performance budget (each PR is checked against it):**
 

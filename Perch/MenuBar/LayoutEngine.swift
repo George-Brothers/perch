@@ -26,6 +26,7 @@ final class LayoutEngine: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var appsObservation: NSKeyValueObservation?
     private var pendingArrange: DispatchWorkItem?
+    private var latestArrange = Date.distantFuture
     private var arrangeAgain = false
     /// How many times in a row a pass waited for a menu.
     private var deferrals = 0
@@ -80,6 +81,9 @@ final class LayoutEngine: ObservableObject {
     /// Perch doesn't keep trying.
     private var stuck: Set<String> = []
 
+    /// The icons in `queued` you moved yourself.
+    private var placed: Set<String> = []
+
     var hasQueuedMoves: Bool { queued != nil }
 
     /// Arrange closed: you've seen its note.
@@ -102,6 +106,7 @@ final class LayoutEngine: ObservableObject {
         }
         preferences.setPriority(shown ? .shown : .hidden, for: item.key)
         stuck.remove(item.key)
+        placed.insert(item.key)
         queue(order)
         return true
     }
@@ -190,9 +195,12 @@ final class LayoutEngine: ObservableObject {
     /// else), among the icons not in `shown`.
     private func setHiddenOrder(_ key: String, before anchor: Anchor, shown: [Spot]) {
         let showing = Set(shown)
-        var order = inHiddenOrder(items.filter {
+        let present = inHiddenOrder(items.filter {
             $0.isInMenuBar && $0.isMovable && $0.key != key && !showing.contains(.icon($0.key))
         }).map(\.key)
+        // Apps that aren't open keep their place.
+        var order = preferences.hiddenOrder.filter { $0 != key && !showing.contains(.icon($0)) }
+        order += present.filter { !order.contains($0) }
         if case .icon(let next) = anchor, let index = order.firstIndex(of: next) {
             order.insert(key, at: index)
         } else {
@@ -215,6 +223,9 @@ final class LayoutEngine: ObservableObject {
         isArranging ? items : await scan()
     }
 
+    /// The divider's right edge at the last scan.
+    private var scannedEdge: CGFloat?
+
     @discardableResult
     private func scan() async -> [MenuBarItem] {
         permissions.refresh()
@@ -225,6 +236,7 @@ final class LayoutEngine: ObservableObject {
         let found = await MenuBarScanner.scan()
         // The divider's right edge is where hidden icons end, stretched or not.
         let edge = menuBar.dividerFrame()?.maxX
+        scannedEdge = edge
         items = found.map { item in
             var item = item
             if !item.isInMenuBar {
@@ -245,10 +257,14 @@ final class LayoutEngine: ObservableObject {
 
     // MARK: - Arranging
 
-    /// Asks for a pass after `delay`. Repeated requests collapse into one.
+    /// Asks for a pass after `delay`. Repeated requests collapse into one,
+    /// which can be put off ten seconds at most (an icon may never stop changing).
     func scheduleArrange(after delay: TimeInterval = 0.4) {
+        if pendingArrange == nil { latestArrange = Date().addingTimeInterval(10) }
+        let delay = max(0, min(delay, latestArrange.timeIntervalSinceNow))
         pendingArrange?.cancel()
         let work = DispatchWorkItem { [weak self] in
+            self?.pendingArrange = nil
             Task { await self?.arrange() }
         }
         pendingArrange = work
@@ -257,8 +273,9 @@ final class LayoutEngine: ObservableObject {
 
     /// Something in the bar changed by itself: an app opened, say.
     private func triggered(after delay: TimeInterval) {
-        // Your own drop is due sooner; its pass covers this too.
-        guard queued == nil else { return }
+        // Your own drop is due sooner; its pass covers this too. (Unless it
+        // had to give up: the screen locked, say.)
+        guard queued == nil || pendingArrange == nil && !isArranging else { return }
         stuck = []
         scheduleArrange(after: delay)
     }
@@ -266,35 +283,47 @@ final class LayoutEngine: ObservableObject {
     /// One pass: move what's out of place, look again, and aim differently at
     /// anything that missed.
     private func arrange() async {
+        // Perch is about to restart.
+        guard !isStopping, !MenuBarSpacing.isApplying else { return }
         guard !isArranging else {
             arrangeAgain = true
             return
         }
-        guard permissions.hasAccessibility else { return }
+        guard permissions.hasAccessibility else {
+            queued = nil
+            return
+        }
         // Everything is out for a moment (to picture the icons, say).
         if menuBar.visibility.isRevealed {
             if queued != nil { scheduleArrange(after: 0.5) }
             return
         }
         // While the screen is locked the bar isn't drawn; unlocking starts a pass.
+        // Nor in a full-screen Space; leaving it does too.
         guard !AppRestarter.screenIsLocked else { return }
+        guard isBarShowing else {
+            waitsForBar = true
+            return
+        }
+        // A press in the menu bar can close other apps' pop-ups, so moves you
+        // didn't ask for wait for a pause in your typing and clicking.
+        guard queued != nil || isIdle else {
+            scheduleArrange(after: 0.5)
+            return
+        }
         // A move would close an open menu; wait for it.
         if MenuBarGeometry.isMenuOpen() {
             if deferrals == 0 { log.notice("waiting: a menu is open") }
             deferrals += 1
-            // Moves you asked for wait as long as it takes.
-            if deferrals <= 5 || queued != nil { scheduleArrange(after: queued == nil ? 2 : 0.5) } else { deferrals = 0 }
+            scheduleArrange(after: queued == nil ? 2 * Double(deferrals) : 0.5)
             return
         }
         deferrals = 0
         isArranging = true
         defer {
-            isArranging = false
-            menuBar.barSettled()
-            if arrangeAgain {
-                arrangeAgain = false
-                scheduleArrange(after: hasQueuedMoves ? 0.02 : 0.4)
-            }
+            endMoves()
+            // An icon came or went while Perch was looking.
+            if let edge = menuBar.dividerFrame()?.maxX, let scannedEdge, abs(edge - scannedEdge) > 0.5 { triggered(after: 1.5) }
         }
 
         await scan()
@@ -302,26 +331,35 @@ final class LayoutEngine: ObservableObject {
         var overflowBefore: Set<String> = []
         if asked { overflowBefore = Set(items.filter(isWaitingForRoom).map(\.key)) }
         // Set once, for the whole pass: a move that missed must not change the goal.
+        // Dropping another icon does, and starts a new pass.
         let order = queued ?? shownOrder(in: items)
+        let revision = queuedRevision
         let started = Date()
         var total = 0
-        for aim in IconMover.Aim.allCases {
-            let revision = queuedRevision
+        for aim in IconMover.Aim.attempts {
             let moves = neededMoves(for: order)
             log.debug("\(aim.rawValue, privacy: .public): \(moves.count, privacy: .public) to move, divider at \(Int(self.menuBar.dividerFrame()?.maxX ?? -1), privacy: .public)")
             guard !moves.isEmpty else { break }
             for move in moves {
                 await IconMover.waitForButtons()
-                // You dropped another one, or opened a menu: start over with what's true now.
-                guard queuedRevision == revision, !MenuBarGeometry.isMenuOpen() else {
+                // You dropped another one, opened a menu or got back to work: start over with what's true now.
+                guard queuedRevision == revision, canGoOn, asked || isIdle, !MenuBarGeometry.isMenuOpen() else {
                     arrangeAgain = true
                     return
                 }
                 menuBar.barWillChange()
-                await perform(move, aim: aim)
+                if await !perform(move, aim: aim), PointerGuard.isButtonDown {
+                    // You were holding a button all along; that's not the icon's fault.
+                    arrangeAgain = true
+                    return
+                }
                 total += 1
             }
             await scan()
+        }
+        guard queuedRevision == revision else {
+            arrangeAgain = true
+            return
         }
         let missed = neededMoves(for: order)
         if total > 0 {
@@ -335,7 +373,37 @@ final class LayoutEngine: ObservableObject {
                 notice = "The menu bar is full, so \(pushed.formatted(.list(type: .and))) moved to Hidden."
             }
         }
-        if !arrangeAgain { queued = nil }
+        queued = nil
+        placed = []
+    }
+
+    private func endMoves() {
+        isArranging = false
+        menuBar.barSettled()
+        guard arrangeAgain else { return }
+        arrangeAgain = false
+        scheduleArrange(after: hasQueuedMoves ? 0.02 : 0.4)
+    }
+
+    /// Set when Perch quits: no new moves after the one under way.
+    var isStopping = false
+
+    /// Checked before every move.
+    private var canGoOn: Bool { !isStopping && !MenuBarSpacing.isApplying && !AppRestarter.screenIsLocked && isBarShowing }
+
+    /// No typing, clicking or pointer movement for a moment.
+    private var isIdle: Bool {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) > 0.7 // ~0: any event
+    }
+
+    /// A pass was due while a full-screen Space hid the bar.
+    private var waitsForBar = false
+
+    /// Whether the menu bar is drawn. In a full-screen Space it isn't, and an
+    /// icon dropped where it would be is off the bar: macOS turns that icon off.
+    private var isBarShowing: Bool {
+        let tops = NSScreen.screens.map { (NSScreen.screens[0].frame.maxY - $0.frame.maxY).rounded() }
+        return BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && tops.contains($0.frame.minY.rounded()) }
     }
 
     /// macOS wouldn't move these: go by where they are, so Arrange shows the
@@ -345,7 +413,8 @@ final class LayoutEngine: ObservableObject {
             stuck.insert(key)
             guard let item = items.first(where: { $0.key == key }) else { continue }
             log.error("macOS didn't move \(item.displayName, privacy: .public)")
-            guard asked else { continue }
+            // One that was waiting for room, say, keeps your choice.
+            guard asked, placed.contains(key) else { continue }
             preferences.setPriority(item.section == .hidden ? .hidden : .shown, for: key)
             notice = "macOS wouldn't move \(item.displayName)."
         }
@@ -388,11 +457,13 @@ final class LayoutEngine: ObservableObject {
         )
     }
 
-    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim) async {
+    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim) async -> Bool {
         // Frames as they are now: the move before this one shifted them.
-        guard let icon = currentFrame(of: move.item), let target = move.before.map(currentFrame) ?? fixedFrame() else { return }
-        await Task.detached(priority: .userInitiated) {
-            _ = IconMover.move(icon, leftOf: target, aim: aim)
+        guard let icon = await currentFrame(of: move.item) else { return false }
+        let target = if let before = move.before { await currentFrame(of: before) } else { await fixedFrame() }
+        guard let target else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            IconMover.move(icon, leftOf: target, aim: aim)
         }.value
     }
 
@@ -407,21 +478,25 @@ final class LayoutEngine: ObservableObject {
     /// cover it. False if macOS didn't move it.
     func bringOut(_ item: MenuBarItem) async -> Bool {
         for _ in 0..<60 where isArranging { try? await Task.sleep(for: .milliseconds(50)) }
-        guard !isArranging, permissions.hasAccessibility, !AppRestarter.screenIsLocked else { return false }
+        guard !isArranging, permissions.hasAccessibility, canGoOn else {
+            putBack() // the one before it
+            return false
+        }
         isArranging = true
-        defer { isArranging = false; menuBar.barSettled() }
+        defer { endMoves() }
         visitor = item.key
         let shown = items.filter { $0.section == .shown && $0.isMovable }.sorted { $0.frame.minX < $1.frame.minX }
         let used = shown.reduce(0) { $0 + $1.barWidth } + (perchBarWidth ?? 0)
         let first = shown.first.map { Post.spot(.icon($0.key)) }
         let before = used + item.barWidth <= (room ?? 0) ? first : nil
-        for aim in IconMover.Aim.allCases {
+        for aim in IconMover.Aim.attempts {
             await IconMover.waitForButtons()
+            guard canGoOn else { break }
             menuBar.barWillChange()
-            await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
-            if let x = currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
+            _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
+            if let x = await currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
         }
-        visitor = nil
+        putBack()
         return false
     }
 
@@ -432,19 +507,23 @@ final class LayoutEngine: ObservableObject {
         scheduleArrange(after: 0.1)
     }
 
-    private func currentFrame(of post: Post) -> CGRect? {
+    /// Asks the icon's app, off the main thread: a busy app must not hold up Perch.
+    private func currentFrame(of post: Post) async -> CGRect? {
         switch post {
         case .divider: menuBar.dividerFrame()
         case .spot(.perch): menuBar.perchFrame()
-        case .spot(.icon(let key)): items.first { $0.key == key }.flatMap { AX.frame(of: $0.element) }
+        case .spot(.icon(let key)): await frames(of: items.filter { $0.key == key }).first
         }
     }
 
     /// The first icon macOS keeps at the right end: Control Center or the clock.
-    private func fixedFrame() -> CGRect? {
-        items.filter { $0.isFixed && $0.isInMenuBar && $0.section == .shown }
-            .compactMap { AX.frame(of: $0.element) }
-            .min { $0.minX < $1.minX }
+    private func fixedFrame() async -> CGRect? {
+        await frames(of: items.filter { $0.isFixed && $0.isInMenuBar && $0.section == .shown }).min { $0.minX < $1.minX }
+    }
+
+    private func frames(of items: [MenuBarItem]) async -> [CGRect] {
+        let elements = items.map(\.element)
+        return await Task.detached(priority: .userInitiated) { elements.compactMap(AX.frame) }.value
     }
 
     // MARK: - What fits
@@ -488,8 +567,8 @@ final class LayoutEngine: ObservableObject {
         let inBar = items.filter { $0.isInMenuBar && MenuBarGeometry.isInMenuBar($0.frame, of: screen) }
         let leftBound = screen.auxiliaryTopRightArea?.minX ?? screen.frame.midX
         let rightBound = inBar.filter(\.isFixed).map(\.barMinX).min() ?? screen.frame.maxX
-        // Icons macOS places itself (Live Activities, the mic dot) take room too.
-        let reserved = inBar.filter { !$0.isMovable && !$0.isFixed && $0.section == .shown }.reduce(0) { $0 + $1.barWidth }
+        // Icons macOS places itself (Live Activities, the mic dot) or wouldn't move take room too.
+        let reserved = inBar.filter { (!$0.isMovable && !$0.isFixed || stuck.contains($0.key)) && $0.section == .shown }.reduce(0) { $0 + $1.barWidth }
         publishRoom(rightBound - leftBound - reserved, screen: screen, rightBound: rightBound,
                     reserved: reserved)
     }
@@ -552,6 +631,16 @@ final class LayoutEngine: ObservableObject {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.triggered(after: 3) }
+        })
+        // Passes don't run while a full-screen Space hides the bar.
+        observers.append(workspace.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.waitsForBar else { return }
+                self.waitsForBar = false
+                self.triggered(after: 1)
+            }
         })
         // Icons come and go with their apps, which changes what fits. Most
         // menu bar apps have no Dock icon, and those post no launch or quit

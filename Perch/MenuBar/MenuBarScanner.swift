@@ -34,7 +34,16 @@ enum MenuBarScanner {
                 found.append(contentsOf: items)
                 lock.unlock()
             }
-            return found.sorted { $0.frame.minX < $1.frame.minX }
+            // Separate apps can share a bundle ID (every Python app does), and an
+            // icon's name must be its own. The first one opened keeps the plain one.
+            var seen: [String: Int] = [:]
+            return found.sorted { $0.pid < $1.pid }.map { item in
+                seen[item.id, default: 0] += 1
+                guard let count = seen[item.id], count > 1 else { return item }
+                var item = item
+                item.id += "#app\(count)"
+                return item
+            }.sorted { $0.frame.minX < $1.frame.minX }
         }.value
     }
 
@@ -50,10 +59,13 @@ enum MenuBarScanner {
         for (index, child) in children.enumerated() {
             // Later presses and frame checks go to the item itself; keep them short too.
             AXUIElementSetMessagingTimeout(child, 0.25)
+            // No answer in time isn't "no name": the icon would get another one's settings.
+            var name: CFTypeRef?
+            if AXUIElementCopyAttributeValue(child, kAXIdentifierAttribute as CFString, &name) == .cannotComplete { continue }
             // Some apps put their status in it ("OneDrive — Personal\nBacked up
             // and synced"), which would make it a new icon every time that
             // changes. The first line is the name.
-            let identifier = AX.string(child, kAXIdentifierAttribute).map(MenuBarItem.stable)
+            let identifier = (name as? String).flatMap { $0.isEmpty ? nil : MenuBarItem.stable($0) }
 
             guard let frame = AX.frame(of: child), frame.width > 0, frame.height > 0 else { continue }
             let label = AX.string(child, kAXDescriptionAttribute) ?? AX.string(child, kAXTitleAttribute)

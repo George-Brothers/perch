@@ -77,11 +77,7 @@ enum MenuMirror {
         let element = item.element
         let pid = item.pid
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let screens = NSScreen.screens.map { screen in
-            // Top-left origin, like Accessibility.
-            CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY,
-                   width: screen.frame.width, height: screen.frame.height)
-        }
+        let screens = screenFrames()
         let target = CGPoint(x: point.x, y: primaryHeight - point.y)
         let result = await Task.detached(priority: .userInitiated) {
             openOffScreen(element, pid: pid, panelOrigin: target, screens: screens)
@@ -101,6 +97,15 @@ enum MenuMirror {
             log.notice("\(item.displayName, privacy: .public) opened something Perch can't copy")
             // Closed meanwhile: don't fall back to revealing the menu bar.
             return stillWanted() ? .failed : .dismissed
+        }
+    }
+
+    /// Every screen, with a top-left origin like Accessibility.
+    private nonisolated static func screenFrames() -> [CGRect] {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        return NSScreen.screens.map { screen in
+            CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY,
+                   width: screen.frame.width, height: screen.frame.height)
         }
     }
 
@@ -131,9 +136,10 @@ enum MenuMirror {
             // A panel that just opened off screen: bring it under Perch's bar.
             for window in AX.elements(app, kAXWindowsAttribute) where !windowsBefore.contains(CFHash(window)) {
                 guard let frame = AX.frame(of: window) else { continue }
-                // Off screen, or pushed back in at the left edge right under the menu bar (Stats).
+                // Off screen, or pushed back in at the left edge right under the menu
+                // bar (Stats). A window as tall as the screen there is just maximized.
                 let isAstray = !screens.contains { $0.intersects(frame) }
-                    || screens.contains { abs(frame.minX - $0.minX) < 20 && (0..<60).contains(frame.minY - $0.minY) }
+                    || screens.contains { abs(frame.minX - $0.minX) < 20 && (0..<60).contains(frame.minY - $0.minY) && frame.height < $0.height * 0.85 }
                 guard isAstray else { continue }
                 let screen = screens.first { $0.contains(panelOrigin) }
                     ?? screens.first { $0.minX <= panelOrigin.x && panelOrigin.x < $0.maxX } ?? screens.first ?? .zero
@@ -292,10 +298,10 @@ enum MenuMirror {
         @objc func pick(_ sender: NSMenuItem) {
             guard let pick = sender.representedObject as? Pick else { return }
             picked = true
-            let element = item.element
+            let element = item.element, pid = item.pid, screens = MenuMirror.screenFrames()
             let path = pick.path, titles = pick.titles, levels = pick.levels
             Task.detached(priority: .userInitiated) {
-                MenuMirror.press(path: path, titles: titles, levels: levels, in: element)
+                MenuMirror.press(path: path, titles: titles, levels: levels, in: element, pid: pid, screens: screens)
             }
         }
     }
@@ -325,16 +331,20 @@ enum MenuMirror {
     }
 
     /// Opens the real menu off screen again and presses the item at `path`.
-    private nonisolated static func press(path: [Int], titles: [String], levels: [[String]], in element: AXUIElement) {
+    private nonisolated static func press(path: [Int], titles: [String], levels: [[String]], in element: AXUIElement, pid: pid_t, screens: [CGRect]) {
         AXUIElementSetMessagingTimeout(element, 0.3)
+        let before = windowsOffScreen(of: pid, screens: screens)
         ItemOpener.press(element)
         var menu: AXUIElement?
-        for _ in 0..<30 {
+        for _ in 0..<70 {
             menu = AX.elements(element, kAXChildrenAttribute).first { AX.string($0, kAXRoleAttribute) == "AXMenu" }
             if menu != nil { break }
             usleep(25_000)
         }
-        guard let top = menu else { return }
+        guard let top = menu else {
+            log.error("the menu didn't open again")
+            return closeLeftovers(of: element, pid: pid, besides: before, screens: screens)
+        }
         var current = top
         for (depth, index) in path.enumerated() {
             let items = AX.elements(current, kAXChildrenAttribute)

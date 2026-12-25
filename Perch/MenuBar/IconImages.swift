@@ -81,9 +81,10 @@ final class IconImages: ObservableObject {
         iconsAreLight = false
     }
 
-    /// Captures the given icons that are on screen right now.
-    func capture(_ items: [MenuBarItem]) async {
-        guard !items.isEmpty, !isCapturing, CGPreflightScreenCaptureAccess() else { return }
+    /// Captures the given icons that are on screen right now. Not while icons
+    /// are moving (`isStill`): one could get its neighbor's picture.
+    func capture(_ items: [MenuBarItem], isStill: () -> Bool) async {
+        guard !items.isEmpty, !isCapturing, isStill(), CGPreflightScreenCaptureAccess() else { return }
         let session = clearCount
         let theme = themeCount
         isCapturing = true
@@ -97,7 +98,7 @@ final class IconImages: ObservableObject {
             return
         }
         // Turned the drawer off while windows were listed: take no pictures.
-        guard session == clearCount else { return }
+        guard session == clearCount, isStill() else { return }
         let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
         let barWindows = content.windows.filter { $0.windowLayer == statusLevel }
 

@@ -21,7 +21,7 @@ enum ItemOpener {
     /// One real click. Never a second one to be sure: for some icons a click
     /// is an on/off switch (Background Sounds) or closes what the first opened.
     nonisolated static func press(_ element: AXUIElement) {
-        if let frame = AX.frame(of: element), IconMover.click(frame) { return }
+        if IconMover.click({ AX.frame(of: element) }) { return }
         _ = AXUIElementPerformAction(element, kAXPressAction as CFString)
     }
 

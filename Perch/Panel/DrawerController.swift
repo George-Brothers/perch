@@ -156,7 +156,7 @@ final class DrawerController {
                 // Perch's own moves post a click too.
                 guard !IconMover.isOwn(event) else { return }
                 // Empty menu bar space toggles the panel itself (see MenuBarController).
-                guard let self, !MenuBarGeometry.isEmptyMenuBarSpace(NSEvent.mouseLocation), !self.engine.isArranging else { return }
+                guard let self, !MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
                 self.close()
             }
         }

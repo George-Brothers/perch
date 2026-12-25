@@ -18,6 +18,9 @@ fi
 echo "Built build/Perch.app"
 
 if [[ "${1:-}" == "--install" ]]; then
+  # Quitting lets a move under way finish; killing Perch then could cost you the icon.
+  osascript -e 'if application id "com.georgebrothers.perch" is running then quit application id "com.georgebrothers.perch"' || true
+  for _ in {1..40}; do pgrep -x Perch >/dev/null || break; sleep 0.1; done
   pkill -x Perch 2>/dev/null || true
   rm -rf /Applications/Perch.app
   cp -R build/Perch.app /Applications/

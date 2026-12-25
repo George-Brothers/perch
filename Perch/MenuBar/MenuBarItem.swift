@@ -11,7 +11,7 @@ struct MenuBarItem: Identifiable {
         case notShowing
     }
 
-    let id: String
+    var id: String
     let element: AXUIElement
     let pid: pid_t
     let bundleID: String?
