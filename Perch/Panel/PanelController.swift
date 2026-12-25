@@ -65,7 +65,10 @@ final class PanelController {
     private func makePanel() -> PerchPanel {
         // The panel grows downward as items load, so its top edge stays put.
         let panel = PerchPanel(makeContent()) { [weak self] in self?.position() }
-        panel.onMouseDown = { [weak self] in self?.pin() }
+        panel.onMouseDown = { [weak self] _ in
+            self?.pin()
+            return false
+        }
         return panel
     }
 

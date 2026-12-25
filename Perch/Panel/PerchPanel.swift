@@ -7,8 +7,8 @@ import SwiftUI
 final class PerchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    /// Any click in the panel, before it's handled.
-    var onMouseDown: (() -> Void)?
+    /// Any click in the panel, before it's handled. True if this took care of it.
+    var onMouseDown: ((NSEvent) -> Bool)?
     private var resizeObserver: NSObjectProtocol?
     private var monitors: [Any] = []
 
@@ -65,7 +65,7 @@ final class PerchPanel: NSPanel {
     /// click it. Make it key first so the very first click reaches the control.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            onMouseDown?()
+            if onMouseDown?(event) == true { return }
         }
         if event.type == .leftMouseDown, !isKeyWindow {
             makeKey()

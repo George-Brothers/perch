@@ -102,6 +102,9 @@ final class MenuBarController: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var placementAttempts = 0
     private var barClickMonitor: Any?
+    private var appObserver: NSObjectProtocol?
+    /// Closes Perch's bar and Arrange.
+    var closePanels: (() -> Void)?
     private var dividerMoveObserver: NSObjectProtocol?
     /// The divider's right edge when last seen, in screen points.
     private var dividerRightEdge: CGFloat?
@@ -371,9 +374,21 @@ final class MenuBarController: NSObject, ObservableObject {
 
     /// Empty menu bar space works like Perch's item: click to show or hide,
     /// right-click to arrange. A global monitor only sees clicks meant for
-    /// other apps, and this one asks Accessibility what's under the pointer
-    /// only for clicks inside the menu bar. Nothing runs between clicks.
+    /// other apps. Between clicks, Perch only learns how wide an app's menus
+    /// are when you switch to it, so a click needs no asking around.
     private func watchEmptyBarClicks() {
+        if let app = NSWorkspace.shared.menuBarOwningApplication { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
+        appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.activationPolicy == .regular else { return }
+            MainActor.assumeIsolated {
+                MenuBarGeometry.learnMenus(of: app.processIdentifier)
+                // One that just opened may still be adding menus.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
+            }
+        }
         barClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 guard !IconMover.isOwn(event) else { return }
@@ -389,6 +404,11 @@ final class MenuBarController: NSObject, ObservableObject {
               !MenuBarGeometry.isMenuOpen(),
               MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
         clicked(event)
+        // The app's menus may have changed since. If the click opened one after all, that wins.
+        if let app = NSWorkspace.shared.menuBarOwningApplication { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            if MenuBarGeometry.isMenuOpen() { self?.closePanels?() }
+        }
     }
 
     /// Opens or closes Perch's bar. If the menu bar is showing everything

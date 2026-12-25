@@ -10,8 +10,7 @@ final class DrawerController {
     private let images: IconImages
     private var panel: PerchPanel?
     private var anchor: PanelAnchor?
-    /// Bumped on every open, so a fade-out that finishes late doesn't hide a
-    /// reopened drawer, and a click from an earlier opening can tell it's stale.
+    /// Bumped on every open, so a click from an earlier opening can tell it's stale.
     private(set) var generation = 0
 
     /// Opens the icon's own menu with its top-left corner at the point, and
@@ -27,8 +26,14 @@ final class DrawerController {
         self.images = images
     }
 
-    /// False as soon as closing starts, so a click during the fade reopens it.
-    private(set) var isOpen = false
+    var isOpen: Bool { panel?.isVisible == true }
+
+    /// Builds the bar ahead of the first click.
+    func prepare() {
+        guard panel == nil else { return }
+        panel = makePanel()
+        panel?.layoutIfNeeded()
+    }
 
     func toggle(anchor: PanelAnchor?) {
         isOpen ? close() : open(anchor: anchor)
@@ -39,16 +44,11 @@ final class DrawerController {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         generation += 1
-        isOpen = true
         position()
-        panel.alphaValue = 0
+        // No fade: it's there the moment you click, like a menu.
         panel.orderFrontRegardless()
         panel.makeKey() // for Escape
         MenuBarGeometry.ignoredWindowNumbers.insert(panel.windowNumber)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            panel.animator().alphaValue = 1
-        }
         panel.watchForClose { [weak self] in self?.close() }
 
         // Hidden icons are off screen, so the pictures come from the last time
@@ -58,17 +58,9 @@ final class DrawerController {
 
     func close() {
         guard isOpen, let panel else { return }
-        isOpen = false
+        panel.orderOut(nil)
         panel.stopWatching()
-        let closing = generation
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.1
-            panel.animator().alphaValue = 0
-        }
-        // Not the fade's own ending: macOS doesn't run it while the screen is locked.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            if self?.generation == closing { panel.orderOut(nil) }
-        }
+        state.pointed = nil
     }
 
     private func makePanel() -> PerchPanel {
@@ -76,18 +68,8 @@ final class DrawerController {
             engine: engine,
             images: images,
             state: state,
-            onOpen: { [weak self] item, iconMinX in
-                guard let self, let panel = self.panel, self.state.activeKey == nil else { return }
-                // The menu drops from the clicked icon, just under Perch's bar,
-                // which stays open like the menu bar does.
-                let point = NSPoint(x: panel.frame.minX + iconMinX, y: panel.frame.minY - 2)
-                self.state.activeKey = item.key
-                Task {
-                    let shouldClose = await self.onOpenItem?(item, point) ?? true
-                    self.state.activeKey = nil
-                    if shouldClose { self.close() }
-                }
-            },
+            onOpen: { [weak self] item, minX in self?.openItem(item, minX: minX) },
+            onPoint: { [weak self] in self?.readAhead() },
             onArrange: { [weak self] in
                 self?.close()
                 self?.onOpenArrange?()
@@ -95,7 +77,32 @@ final class DrawerController {
             onClose: { [weak self] in self?.close() }
         )
         // Its right edge stays under the bird as it grows or shrinks.
-        return PerchPanel(view) { [weak self] in self?.position() }
+        let panel = PerchPanel(view) { [weak self] in self?.position() }
+        // Menus open when you press, not when you let go.
+        panel.onMouseDown = { [weak self] event in
+            guard let self, event.type == .leftMouseDown, !event.modifierFlags.contains(.control), self.state.activeKey == nil,
+                  let (item, minX) = self.state.pointed, MenuMirror.isReady(item) else { return false }
+            self.openItem(item, minX: minX)
+            return true
+        }
+        return panel
+    }
+
+    private func openItem(_ item: MenuBarItem, minX: CGFloat) {
+        guard let panel, state.activeKey == nil else { return }
+        // The menu drops from the clicked icon, just under Perch's bar,
+        // which stays open like the menu bar does.
+        let point = NSPoint(x: panel.frame.minX + minX, y: panel.frame.minY - 2)
+        state.activeKey = item.key
+        Task {
+            let shouldClose = await onOpenItem?(item, point) ?? true
+            state.activeKey = nil
+            if shouldClose { close() } else { readAhead() }
+        }
+    }
+
+    private func readAhead() {
+        if isOpen, state.activeKey == nil, let item = state.pointed?.item { MenuMirror.readAhead(item) }
     }
 
     private func position() {
@@ -116,6 +123,8 @@ struct DrawerView: View {
     @ObservedObject var state: DrawerState
     /// The icon, and its left edge within the bar.
     let onOpen: (MenuBarItem, CGFloat) -> Void
+    /// The pointer moved onto another icon, or off them.
+    let onPoint: () -> Void
     let onArrange: () -> Void
     let onClose: () -> Void
 
@@ -157,7 +166,7 @@ struct DrawerView: View {
             } else {
                 ForEach(hidden) { item in
                     DrawerIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                               isActive: state.activeKey == item.key, onOpen: onOpen)
+                               isActive: state.activeKey == item.key, onOpen: onOpen, onPoint: { point(at: item, minX: $0) })
                         .contextMenu { priorityMenu(for: item) }
                 }
             }
@@ -166,6 +175,11 @@ struct DrawerView: View {
         .background(GeometryReader { geometry in
             Color.clear.preference(key: DrawerIconsWidth.self, value: geometry.size.width)
         })
+    }
+
+    private func point(at item: MenuBarItem, minX: CGFloat?) {
+        if let minX { state.pointed = (item, minX) } else if state.pointed?.item.key == item.key { state.pointed = nil }
+        onPoint()
     }
 
     @ViewBuilder
@@ -193,6 +207,8 @@ private struct DrawerIconsWidth: PreferenceKey {
 @MainActor
 final class DrawerState: ObservableObject {
     @Published var activeKey: String?
+    /// The icon under the pointer, and its left edge within the bar.
+    var pointed: (item: MenuBarItem, minX: CGFloat)?
 }
 
 private struct DrawerIcon: View {
@@ -202,6 +218,8 @@ private struct DrawerIcon: View {
     let invert: Bool
     let isActive: Bool
     let onOpen: (MenuBarItem, CGFloat) -> Void
+    /// Its left edge when the pointer comes, nil when it goes.
+    let onPoint: (CGFloat?) -> Void
     @State private var hovering = false
     @State private var minX: CGFloat = 0
 
@@ -231,7 +249,10 @@ private struct DrawerIcon: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover {
+            hovering = $0
+            onPoint($0 ? minX : nil)
+        }
         .background(GeometryReader { geometry in
             Color.clear
                 .onAppear { minX = geometry.frame(in: .global).minX }

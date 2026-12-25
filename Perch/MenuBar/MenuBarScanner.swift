@@ -107,6 +107,14 @@ enum AX {
         }
     }
 
+    /// Several attributes in one round trip. Nil for ones it doesn't have.
+    static func values(_ element: AXUIElement, _ names: [String]) -> [CFTypeRef?] {
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
+              let values = result as? [CFTypeRef], values.count == names.count else { return names.map { _ in nil } }
+        return values.map { CFGetTypeID($0) == AXValueGetTypeID() && AXValueGetType($0 as! AXValue) == .axError ? nil : $0 }
+    }
+
     static func string(_ element: AXUIElement, _ name: String) -> String? {
         guard let value = raw(element, name), CFGetTypeID(value) == CFStringGetTypeID() else { return nil }
         let string = value as! String
