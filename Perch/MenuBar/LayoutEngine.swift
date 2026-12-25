@@ -216,6 +216,7 @@ final class LayoutEngine: ObservableObject {
         // A pass in progress publishes its own scan.
         guard !isArranging else { return }
         Task { await scan() }
+        barMayBeBack()
     }
 
     /// Rescans and returns the icons, for callers that need them right away.
@@ -303,6 +304,8 @@ final class LayoutEngine: ObservableObject {
         guard !AppRestarter.screenIsLocked else { return }
         guard isBarShowing else {
             waitsForBar = true
+            // A bar that hides automatically doesn't say when it's back.
+            if queued != nil { scheduleArrange(after: 1) }
             return
         }
         // A press in the menu bar can close other apps' pop-ups, so moves you
@@ -399,11 +402,18 @@ final class LayoutEngine: ObservableObject {
     /// A pass was due while a full-screen Space hid the bar.
     private var waitsForBar = false
 
-    /// Whether the menu bar is drawn. In a full-screen Space it isn't, and an
+    /// Whether the menu bar Perch is in is drawn. In a full-screen Space it isn't, and an
     /// icon dropped where it would be is off the bar: macOS turns that icon off.
     private var isBarShowing: Bool {
-        let tops = NSScreen.screens.map { (NSScreen.screens[0].frame.maxY - $0.frame.maxY).rounded() }
-        return BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && tops.contains($0.frame.minY.rounded()) }
+        guard let screen = menuBar.screen, let primary = NSScreen.screens.first else { return false }
+        let bar = CGRect(x: screen.frame.minX, y: primary.frame.maxY - screen.frame.maxY, width: screen.frame.width, height: 0)
+        return BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX < bar.maxX && $0.frame.maxX > bar.minX && abs($0.frame.minY - bar.minY) < 1 }
+    }
+
+    private func barMayBeBack() {
+        guard waitsForBar else { return }
+        waitsForBar = false
+        triggered(after: 1)
     }
 
     /// macOS wouldn't move these: go by where they are, so Arrange shows the
@@ -637,9 +647,7 @@ final class LayoutEngine: ObservableObject {
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.waitsForBar else { return }
-                self.waitsForBar = false
-                self.triggered(after: 1)
+                self?.barMayBeBack()
             }
         })
         // Icons come and go with their apps, which changes what fits. Most

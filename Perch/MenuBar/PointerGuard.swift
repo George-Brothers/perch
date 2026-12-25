@@ -48,28 +48,31 @@ final class PointerGuard: @unchecked Sendable {
         return false
     }
 
+    /// `late`: posted, but not seen coming through the filter in time.
+    enum Outcome { case passed, late, notPosted }
+
     /// Posts an event at the pointer that the menu bar sees at `point`, and
-    /// waits until it's through the filter. False if it never got there.
-    @discardableResult
-    func post(_ event: CGEvent, as mark: Mark, landingAt point: CGPoint) -> Bool {
-        guard let tap else { return false }
+    /// waits until it's through the filter.
+    func post(_ event: CGEvent, as mark: Mark, landingAt point: CGPoint) -> Outcome {
+        guard let tap else { return .notPosted }
         event.setIntegerValueField(.eventSourceUserData, value: mark.tag(landing: point))
         // macOS turns a filter off when the Mac is very busy.
         CGEvent.tapEnable(tap: tap, enable: true)
-        guard CGEvent.tapIsEnabled(tap: tap), let pointer = CGEvent(source: nil)?.location else { return false }
+        guard CGEvent.tapIsEnabled(tap: tap), let pointer = CGEvent(source: nil)?.location else { return .notPosted }
         while passed.wait(timeout: .now()) == .success {}
         event.location = pointer
         event.post(tap: .cgSessionEventTap)
-        return passed.wait(timeout: .now() + 0.1) == .success
+        return passed.wait(timeout: .now() + 0.1) == .success ? .passed : .late
     }
 
     /// Posts an event that has to arrive at `point`: the one that drops an
     /// icon, or a click of yours. If the filter fails, the pointer goes there
     /// and back instead; dropping the icon where the pointer is would lose it.
     func deliver(_ event: CGEvent, as mark: Mark, landingAt point: CGPoint) {
-        if post(event, as: mark, landingAt: point) { return }
+        let outcome = post(event, as: mark, landingAt: point)
+        // A click of yours that's only late must not arrive twice. A second release does no harm.
+        if outcome == .passed || outcome == .late && mark == .replay { return }
         let pointer = CGEvent(source: nil)?.location ?? point
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         event.location = point
         event.post(tap: .cgSessionEventTap)
         CGWarpMouseCursorPosition(pointer)
@@ -89,13 +92,24 @@ final class PointerGuard: @unchecked Sendable {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
     }
 
+    /// Where Perch's events come from. By default macOS ignores the real mouse
+    /// for a moment after a posted event, and while a posted press is down.
+    static func source() -> CGEventSource? {
+        let source = CGEventSource(stateID: .hidSystemState)
+        source?.localEventsSuppressionInterval = 0
+        for state in [CGEventSuppressionState.eventSuppressionStateRemoteMouseDrag, .eventSuppressionStateSuppressionInterval] {
+            source?.setLocalEventsFilterDuringSuppressionState(
+                [.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents], state: state)
+        }
+        return source
+    }
+
     /// A new event just like yours: one that came through the filter loses its mark when it's posted again.
     private static func replay(of event: CGEvent) -> CGEvent? {
         let button = CGMouseButton(rawValue: UInt32(event.getIntegerValueField(.mouseEventButtonNumber))) ?? .left
-        guard let source = CGEventSource(stateID: .hidSystemState),
+        guard let source = source(),
               let copy = CGEvent(mouseEventSource: source, mouseType: event.type,
                                  mouseCursorPosition: event.location, mouseButton: button) else { return nil }
-        source.localEventsSuppressionInterval = 0
         copy.flags = event.flags
         for field in [CGEventField.mouseEventButtonNumber, .mouseEventClickState, .mouseEventNumber, .mouseEventSubtype] {
             copy.setIntegerValueField(field, value: event.getIntegerValueField(field))
@@ -114,6 +128,8 @@ final class PointerGuard: @unchecked Sendable {
         case perch = 0x5045
         /// Your click, sent on late.
         case replay = 0x5052
+        /// Perch's click on an icon, outside a move. The filter leaves it alone.
+        case click = 0x5043
 
         /// 16 bits of mark, then x and y in half points.
         func tag(landing point: CGPoint = .zero) -> Int64 {
@@ -166,10 +182,14 @@ final class PointerGuard: @unchecked Sendable {
 
     private func filter(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let unchanged = Unmanaged.passUnretained(event)
-        // macOS turned the filter off; `post` turns it back on.
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { return unchanged }
+        // macOS turned the filter off, as it does when the Mac is very busy: back on if it's needed.
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap, lock.withLock({ isHolding }) { CGEvent.tapEnable(tap: tap, enable: true) }
+            return unchanged
+        }
         let tag = event.getIntegerValueField(.eventSourceUserData)
-        if Mark(tag: tag) != nil {
+        if let mark = Mark(tag: tag) {
+            if mark == .click { return unchanged }
             event.location = Mark.landing(tag)
             passed.signal()
             return unchanged

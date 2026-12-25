@@ -69,11 +69,10 @@ final class DrawerController {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.1
             panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard self?.generation == closing else { return }
-                panel.orderOut(nil)
-            }
+        }
+        // Not the fade's own ending: macOS doesn't run it while the screen is locked.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            if self?.generation == closing { panel.orderOut(nil) }
         }
     }
 

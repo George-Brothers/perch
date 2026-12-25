@@ -16,9 +16,11 @@ struct BarWindow {
     static func all() -> [BarWindow] { parse(CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID)) }
 
     /// Where an icon's window is now, on screen or not.
-    static func frame(of id: CGWindowID) -> CGRect? {
+    static func frame(of id: CGWindowID) -> CGRect? { now(id)?.frame }
+
+    static func now(_ id: CGWindowID) -> BarWindow? {
         var ids = [UnsafeRawPointer(bitPattern: UInt(id))]
-        return parse(CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &ids, 1, nil))).first?.frame
+        return parse(CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &ids, 1, nil))).first
     }
 
     private static func parse(_ list: CFArray?) -> [BarWindow] {
@@ -73,13 +75,21 @@ enum IconMover {
 
     /// Whether this event is one Perch posted, so its click monitors skip it.
     static func isOwn(_ event: NSEvent) -> Bool {
-        event.cgEvent.map { PointerGuard.Mark(tag: $0.getIntegerValueField(.eventSourceUserData)) == .perch } ?? false
+        let mark = event.cgEvent.flatMap { PointerGuard.Mark(tag: $0.getIntegerValueField(.eventSourceUserData)) }
+        return mark == .perch || mark == .click
     }
 
     /// Drops the icon whose frame is `icon` directly left of the one at
     /// `target`. Call off the main thread; it takes about a tenth of a second.
     /// False if there was nothing to move. The caller checks where it landed.
     static func move(_ icon: CGRect, leftOf target: CGRect, aim: Aim) -> Bool {
+        // Before any waiting: by then another icon could be where this one was.
+        let windows = BarWindow.all()
+        guard let moving = BarWindow.holding(icon, among: windows), moving.frame.width < 2000, // never the divider
+              let anchor = BarWindow.holding(target, among: windows), moving.id != anchor.id else {
+            log.notice("no window for the icon or its target")
+            return false
+        }
         turn.lock()
         defer { turn.unlock() }
         // A click of yours may just have started: let it finish.
@@ -92,33 +102,33 @@ enum IconMover {
             }
             usleep(20_000)
         }
-        let isDropped = drag(icon, leftOf: target, aim: aim)
+        let isDropped = drag(moving.id, leftOf: anchor.id, aim: aim)
         PointerGuard.shared.end()
         if isDropped { waitUntilStill() }
         return isDropped
     }
 
     /// The ⌘-drag itself. Your clicks wait until it returns.
-    private static func drag(_ icon: CGRect, leftOf target: CGRect, aim: Aim) -> Bool {
-        let windows = BarWindow.all()
-        guard let moving = BarWindow.holding(icon, among: windows), moving.frame.width < 2000, // never the divider
-              let anchor = BarWindow.holding(target, among: windows), moving.id != anchor.id,
-              isOnBar(anchor.frame),
-              let source = CGEventSource(stateID: .hidSystemState),
+    private static func drag(_ icon: CGWindowID, leftOf target: CGWindowID, aim: Aim) -> Bool {
+        guard let moving = BarWindow.now(icon), let anchor = BarWindow.now(target), isOnBar(anchor),
+              let source = PointerGuard.source(),
               let pointer = CGEvent(source: nil)?.location,
               // Both exist before the press: a press must always get its release.
               let down = event(.leftMouseDown, at: pointer, on: moving, from: source),
               let up = event(.leftMouseUp, at: pointer, on: anchor, from: source) else {
-            log.notice("no window for the icon or its target")
+            log.notice("the icon or its target isn't in a menu bar that's showing")
             return false
         }
         down.flags = .maskCommand
-        PointerGuard.shared.post(down, as: .perch, landingAt: CGPoint(x: moving.frame.midX, y: moving.frame.midY))
+        guard PointerGuard.shared.post(down, as: .perch, landingAt: CGPoint(x: moving.frame.midX, y: moving.frame.midY)) != .notPosted else {
+            log.error("can't filter mouse events; not moving")
+            return false
+        }
         // Lifted once its window jumps to the pointer, about 15 ms later. It would
         // show there, so the release follows at once: it's gone within a frame.
         var lifted = BarWindow.frame(of: moving.id)
         let deadline = Date().addingTimeInterval(0.25)
-        while Date() < deadline, let now = lifted, now.minX == moving.frame.minX {
+        while Date() < deadline, let now = lifted, now.origin == moving.frame.origin {
             usleep(300)
             lifted = BarWindow.frame(of: moving.id)
         }
@@ -132,7 +142,7 @@ enum IconMover {
         // Until the menu bar has taken the drop in, a click anywhere would still
         // knock the icon out of the bar. So yours wait a moment longer.
         let droppedAt = Date()
-        if lifted?.minX != moving.frame.minX {
+        if lifted?.origin != moving.frame.origin {
             while Date().timeIntervalSince(droppedAt) < 0.15, BarWindow.frame(of: moving.id) == lifted { usleep(2000) }
         }
         usleep(useconds_t(max(0.015, 0.04 - Date().timeIntervalSince(droppedAt)) * 1_000_000))
@@ -142,11 +152,13 @@ enum IconMover {
     /// Whether the left end of this frame is in a menu bar, or off every
     /// screen like the hidden icons. With another display on the left, it could
     /// be in the middle of that one, and a drop there would turn the icon off.
-    private static func isOnBar(_ frame: CGRect) -> Bool {
+    /// So would one on a bar that's out of view (full screen, or hidden automatically).
+    private static func isOnBar(_ window: BarWindow) -> Bool {
+        let frame = window.frame
         var display = CGDirectDisplayID()
         var count: UInt32 = 0
         CGGetDisplaysWithPoint(CGPoint(x: frame.minX + 2, y: frame.midY), 1, &display, &count)
-        return count == 0 || abs(CGDisplayBounds(display).minY - frame.minY) < 2
+        return count == 0 || window.isOnScreen && abs(CGDisplayBounds(display).minY - frame.minY) < 2
     }
 
     /// Clicks the icon at the frame `icon` returns, hidden or not, addressed to its
@@ -158,12 +170,12 @@ enum IconMover {
         defer { turn.unlock() }
         // Asked for only now: a move may just have shifted it.
         guard let frame = icon(), let window = BarWindow.holding(frame, among: BarWindow.all()),
-              let source = CGEventSource(stateID: .hidSystemState),
+              let source = PointerGuard.source(),
               let pointer = CGEvent(source: nil)?.location,
               let down = event(.leftMouseDown, at: pointer, on: window, from: source),
               let up = event(.leftMouseUp, at: pointer, on: window, from: source) else { return false }
         for event in [down, up] {
-            event.setIntegerValueField(.eventSourceUserData, value: PointerGuard.Mark.perch.tag(landing: pointer))
+            event.setIntegerValueField(.eventSourceUserData, value: PointerGuard.Mark.click.tag())
         }
         down.post(tap: .cgSessionEventTap)
         usleep(15_000)
@@ -177,12 +189,6 @@ enum IconMover {
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left),
               // The window number; Core Graphics has no public name for this field.
               let windowNumber = CGEventField(rawValue: 0x33) else { return nil }
-        // By default macOS ignores the real mouse for a moment after a posted event.
-        source.localEventsSuppressionInterval = 0
-        for state in [CGEventSuppressionState.eventSuppressionStateRemoteMouseDrag, .eventSuppressionStateSuppressionInterval] {
-            source.setLocalEventsFilterDuringSuppressionState(
-                [.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents], state: state)
-        }
         event.flags = []
         event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(window.owner))
         event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
