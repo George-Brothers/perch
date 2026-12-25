@@ -1,4 +1,4 @@
-# Perch handoff (2026-11-18)
+# Perch handoff (2026-12-25)
 
 ## Goal
 "What macOS should be": a small, crisp menu bar manager that improves the bar without taking from it. Light (idle ~0% CPU, ~15 MB), event-driven, no surprise permissions. Spec: docs/FEATURES.md. MIT, github.com/George-Brothers/perch.
@@ -52,6 +52,7 @@
 46. `perch-unplaced-icons`: an icon with no saved spot at all (Now Playing) that appears among the hidden ones stays out of the shown order (`shownOrder`), so it no longer makes every plan fail.
 47. `perch-position-spacing`: plans keep saved spots at least `minimumGap` apart (four 32-bit float steps), moving an icon that would stay when needed. If the divider has to go between two spots already too close, `respace` saves the bar's current order again, spread out, without changing priorities (one Control Center restart, only if it separates the pair, at most every 10 minutes per pair; a respace held for Arrange is dropped if the pair isn't crowded anymore). Only a respace spreads two icons that stay side by side; other plans spread only around icons that move. #46 also leaves a stay-put icon's priority alone (`staysPut`).
 48. `perch-guess-learning`: when the divider or Perch's item lands on the wrong side of an icon whose spot Perch had to guess, `learnedBounds` records which side the real spot is on; later guesses stay inside those bounds, and the pass tries again at once.
+49. `perch-direct-moves`: replaces the saved-position engine (19, 22 to 24, 26 to 28, 30, 31, 34, 45 to 48 describe code that's gone). `IconMover` sends a ⌘-drag addressed to the icon's window; `BarOrder` plans the fewest moves; `LayoutEngine.arrange()` keeps one goal per pass, rescans, and retries with another aim (3 rounds). No Control Center restart except for icon spacing. The divider is never dragged (too wide, it overshoots): icons cross it. Icon keys use the first line of a label only, since OneDrive's changes with its status (one-time migration `movesIconsDirectly`). Hidden icons get one real click (`IconMover.click`), then `MenuMirror` copies the menu, moves the panel, or brings the icon out (`LayoutEngine.bringOut`/`putBack`). Not tested yet: an external display.
 
 ## macOS 26 facts
 - Reading or writing another app's sandbox container (~/Library/Containers/<id>) triggers the "access data from other apps" prompt (kTCCServiceSystemPolicyAppData) and the call blocks until it's answered. Perch tells sandboxed apps by their code signature, never by touching the container.
@@ -59,9 +60,12 @@
 - Preferred position defaults: smaller = further right. Seeded Perch 100, divider 101.
 - Frames are empty right after creating a status item; valid ~0.5 s later.
 - Items behind the notch aren't drawn and can't be dragged. The drawer is the fix.
-- AXPress opens Shottr and Wispr Flow's menus even when it reports an error. No synthetic clicks anywhere.
+- AXPress opens Shottr and Wispr Flow's menus even when it reports an error.
 - Icon order is `NSStatusItem Preferred Position <name>` in each app's defaults (sandboxed apps: their container plist). Roughly the distance from the right edge; the whole bar sorts by it. Apps read it at launch, but on macOS 26 Control Center draws every status item and re-reads all saved positions when it restarts (SIGTERM; launchd brings it back in ~1 s). Tested 2026-11-18 with ActivityWatch, Google Drive and Shottr: they moved, their pids didn't change. Perch never restarts other apps (some show nag windows on launch). Control Center's items are in com.apple.controlcenter; it relaunches itself after SIGTERM.
-- ⌘-drag events posted to a pid (cursor untouched) don't move icons. Only a real pointer drag does, so Perch doesn't drag at all.
+- ⌘-drag events posted with `postToPid` don't move icons. Posted to `.cgSessionEventTap` with the icon's window number (fields 0x33, 91, 92) and Control Center's pid, they do: hidden, sandboxed and Apple's icons too. Press at the pointer; the icon lifts in 25 to 50 ms; release 2 pt past the target's left edge to land just left of it; then warp the pointer back.
+- A plain click addressed the same way opens any icon, hidden or not, and the pointer doesn't move. Time Tracker ignores AXPress but answers this.
+- Never click twice "to be sure": Background Sounds is an on/off switch, and Gemini's icon closes the window it opened.
+- A hidden Control Center panel (Bluetooth, User) opens off screen and its AXWindow can be moved. OneDrive's menu says it moved but doesn't, so check.
 - Removing a status item makes macOS forget its saved position, so Perch's items switch between two autosave names to move.
 - AXPress on a hidden (off-screen) icon opens its menu off screen. While open, the AXMenu child of the item exposes every item (title, enabled, AXMenuItemMarkChar, AXMenuItemCmdChar/Modifiers: 1 shift, 2 option, 4 control, 8 no command) and submenus; AXPress on any item, even in a closed submenu, picks it. AXCancel on the AXMenu closes it.
 - Panel-style icons (Stats) open an AXWindow whose position is settable.
@@ -75,4 +79,6 @@
 - Live Activities (`com.apple.controlcenter#<app>.liveActivity`) have no saved position. macOS always puts them just right of the divider, at the left end of the shown icons, so they can't be hidden or reordered. Checked again 2026-11-20 with T3's: moving the divider one icon left or right moves the Live Activity with it. The only switch in System Settings is Notifications → "Allow Live Activities from iPhone", which covers iPhone ones, not a Mac app's.
 
 ## Testing
-Testing happens on a MacBook Pro with a notch, sometimes with an external display as the main one. Perch never sends synthetic clicks; test drags go through a temporary in-app hook that feeds mouse events to Perch's own Arrange window (never committed).
+Testing Background Sounds turns real audio on: `defaults read com.apple.ComfortSounds comfortSoundsEnabled` should be 0 afterwards.
+
+Testing happens on a MacBook Pro with a notch, sometimes with an external display as the main one. Test drags go through a temporary in-app hook that feeds mouse events to Perch's own Arrange window (never committed).

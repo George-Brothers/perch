@@ -272,14 +272,14 @@ final class LayoutEngine: ObservableObject {
         }
         guard permissions.hasAccessibility else { return }
         // Everything is out for a moment (to picture the icons, say).
-        if menuBar.visibility.isRevealed, !menuBar.isTemporaryReveal {
+        if menuBar.visibility.isRevealed {
             if queued != nil { scheduleArrange(after: 0.5) }
             return
         }
         // While the screen is locked the bar isn't drawn; unlocking starts a pass.
         guard !AppRestarter.screenIsLocked else { return }
         // A move would close an open menu; wait for it.
-        if MenuBarGeometry.isMenuOpen() || menuBar.isTemporaryReveal {
+        if MenuBarGeometry.isMenuOpen() {
             if deferrals == 0 { log.notice("waiting: a menu is open") }
             deferrals += 1
             // Moves you asked for wait as long as it takes.
@@ -361,7 +361,7 @@ final class LayoutEngine: ObservableObject {
     private func neededMoves(for order: [Spot]) -> [BarOrder.Move<Post>] {
         guard let divider = menuBar.dividerFrame() else { return [] }
         var placed: [(x: CGFloat, spot: Spot)] = items
-            .filter { $0.isInMenuBar && $0.isMovable && !stuck.contains($0.key) }
+            .filter { $0.isInMenuBar && $0.isMovable && !stuck.contains($0.key) && $0.key != visitor }
             .map { ($0.frame.midX, .icon($0.key)) }
         if let perch = menuBar.perchFrame() { placed.append((perch.midX, .perch)) }
         placed.sort { $0.x < $1.x }
@@ -394,6 +394,42 @@ final class LayoutEngine: ObservableObject {
         await Task.detached(priority: .userInitiated) {
             _ = IconMover.move(icon, leftOf: target, aim: aim)
         }.value
+    }
+
+    // MARK: - A visit
+
+    /// A hidden icon that's in the menu bar only while its menu is open.
+    /// Passes leave it where it is.
+    private var visitor: String?
+
+    /// Brings a hidden icon into the menu bar, and only that one: at the left
+    /// end if there's room, else next to Control Center so the notch can't
+    /// cover it. False if macOS didn't move it.
+    func bringOut(_ item: MenuBarItem) async -> Bool {
+        for _ in 0..<60 where isArranging { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !isArranging, permissions.hasAccessibility, !AppRestarter.screenIsLocked else { return false }
+        isArranging = true
+        defer { isArranging = false; menuBar.barSettled() }
+        visitor = item.key
+        let shown = items.filter { $0.section == .shown && $0.isMovable }.sorted { $0.frame.minX < $1.frame.minX }
+        let used = shown.reduce(0) { $0 + $1.barWidth } + (perchBarWidth ?? 0)
+        let first = shown.first.map { Post.spot(.icon($0.key)) }
+        let before = used + item.barWidth <= (room ?? 0) ? first : nil
+        for aim in IconMover.Aim.allCases {
+            await IconMover.waitForQuietMouse(forRest: false)
+            menuBar.barWillChange()
+            await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
+            if let x = currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
+        }
+        visitor = nil
+        return false
+    }
+
+    /// Its menu closed: back to Hidden.
+    func putBack() {
+        guard visitor != nil else { return }
+        visitor = nil
+        scheduleArrange(after: 0.1)
     }
 
     private func currentFrame(of post: Post) -> CGRect? {

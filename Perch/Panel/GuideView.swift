@@ -131,7 +131,7 @@ struct GuideView: View {
         case .about:
             title("About Perch")
             para("Perch is a lightweight menu bar manager. It hides the icons you don't need and keeps every one of them a click away, in a small bar under the menu bar.")
-            para("macOS has no way to hide another app's icon, so Perch adds a divider and widens it to push hidden icons off the screen. To reorder icons, it saves their new positions and lets macOS place them. It never moves your pointer, and your apps never restart.")
+            para("macOS has no way to hide another app's icon, so Perch adds a divider and widens it to push hidden icons off the screen. To move an icon, it drags it for you and puts your pointer right back. Your apps never restart.")
             HStack(spacing: 14) {
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .foregroundStyle(.tertiary)
@@ -142,7 +142,7 @@ struct GuideView: View {
 
         case .access:
             title("Allow Accessibility access")
-            para("Perch uses Accessibility to locate menu bar icons, reposition them, and open hidden ones. It uses this access for nothing else and never controls your pointer or keyboard.")
+            para("Perch uses Accessibility to locate menu bar icons, reposition them, and open hidden ones. It uses this access for nothing else.")
             HStack(spacing: 12) {
                 if permissions.hasAccessibility {
                     Label("Accessibility access granted", systemImage: "checkmark.circle.fill")
@@ -167,7 +167,7 @@ struct GuideView: View {
         case .arrange:
             title("Arrange your menu bar")
             para("Right-click any empty area of the menu bar to open Arrange. It shows your menu bar as one strip: hidden icons are dimmed, left of the line, and the icons in your menu bar are to its right. Drag an icon across the line to hide or show it, or drag the line itself.")
-            para("Order sets priority. When the menu bar runs out of space, icons on the left move to Hidden first. Changes take effect when you close Arrange, and Apple's icons briefly redraw. In Settings, you can have Arrange open over the menu bar instead.")
+            para("Order sets priority. When the menu bar runs out of space, icons on the left move to Hidden first. Your menu bar changes as soon as you drop an icon. In Settings, you can have Arrange open over the menu bar instead.")
             tryButton("Open Arrange", action: onOpenArrange)
 
         case .spotlight:

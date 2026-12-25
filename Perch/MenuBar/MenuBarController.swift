@@ -129,18 +129,13 @@ final class MenuBarController: NSObject, ObservableObject {
     // MARK: - Showing and hiding
 
     /// Shows every icon in the bar: at launch, to picture icons for Perch's
-    /// bar; when Accessibility is turned off or exact pictures are turned on;
-    /// and as a last resort for an icon it can't open otherwise.
+    /// bar, and when Accessibility is turned off or exact pictures are turned on.
     func reveal() {
-        stopMenuWatch()
-        isTemporaryReveal = false
         visibility = .revealed
         apply()
     }
 
     func collapse() {
-        stopMenuWatch()
-        isTemporaryReveal = false
         // Every caller, not just the bird: without Accessibility, or before the
         // divider has a real spot, hiding could hide the icons you want.
         guard hasAccessibility, hasPlaced else {
@@ -151,89 +146,6 @@ final class MenuBarController: NSObject, ObservableObject {
         }
         visibility = .collapsed
         apply()
-    }
-
-    /// True while the bar is out only for an icon opened from the drawer or
-    /// Spotlight, so Perch hides it again when that icon's menu closes.
-    private(set) var isTemporaryReveal = false
-
-    /// Opens a hidden icon picked from the drawer or Spotlight: shows the hidden icons just
-    /// long enough for its menu, then hides them again when the menu closes.
-    func openTemporarily(_ item: MenuBarItem) {
-        // A newer open replaces an older one that hasn't finished.
-        stopMenuWatch()
-        if !visibility.isRevealed {
-            visibility = .revealed
-            apply()
-            isTemporaryReveal = true
-        }
-        pendingOpen += 1
-        let request = pendingOpen
-        let isCurrent = { [weak self] in
-            guard let self else { return false }
-            return self.pendingOpen == request && self.visibility.isRevealed
-        }
-        // Its menu opens wherever the icon is, so wait until it's on screen.
-        whenOnScreen(item, attempts: 20) { [weak self] onScreen in
-            guard let self, isCurrent() else { return }
-            guard onScreen else {
-                self.log.notice("\(item.displayName, privacy: .public) didn't come on screen; not opening it")
-                if self.isTemporaryReveal { self.collapse() }
-                return
-            }
-            ItemOpener.open(item, if: isCurrent)
-            if self.isTemporaryReveal { self.collapseWhenMenuCloses() }
-        }
-    }
-
-    /// The latest `openTemporarily` request; older ones that are still waiting give up.
-    private var pendingOpen = 0
-
-    /// Calls `action(true)` once the icon has moved on screen, checking every
-    /// 50 ms for up to `attempts` tries, or `action(false)` if it never does.
-    private func whenOnScreen(_ item: MenuBarItem, attempts: Int, _ action: @escaping (Bool) -> Void) {
-        let onScreen = AX.frame(of: item.element).map { MenuBarGeometry.isOnScreen($0, screen: screen) } ?? false
-        if onScreen {
-            // A moment more for the move to settle.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
-                action(true)
-            }
-            return
-        }
-        guard attempts > 0 else { return action(false) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.whenOnScreen(item, attempts: attempts - 1, action)
-        }
-    }
-
-    private var menuWatch: Timer?
-
-    private func stopMenuWatch() {
-        menuWatch?.invalidate()
-        menuWatch = nil
-    }
-
-    /// Checks twice a second while the opened menu is up, and only then.
-    private func collapseWhenMenuCloses() {
-        stopMenuWatch()
-        var checks = 0
-        var sawMenu = false
-        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                checks += 1
-                let open = MenuBarGeometry.isMenuOpen()
-                sawMenu = sawMenu || open
-                // Done when the menu closed, or if none ever opened, or after 2 minutes.
-                if (!open && (sawMenu || checks >= 5)) || checks > 300 {
-                    self.stopMenuWatch()
-                    if self.visibility.isRevealed { self.collapse() }
-                }
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        menuWatch = timer
     }
 
     // MARK: - Geometry for the layout engine

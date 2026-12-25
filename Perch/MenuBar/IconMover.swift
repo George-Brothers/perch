@@ -108,6 +108,23 @@ enum IconMover {
         return true
     }
 
+    /// Clicks the icon whose frame is `icon`, hidden or not, addressed to its
+    /// window the same way. The pointer doesn't move. Unlike an Accessibility
+    /// press, every app answers it. False if the icon has no window.
+    @discardableResult
+    static func click(_ icon: CGRect) -> Bool {
+        guard let window = BarWindow.holding(icon, among: BarWindow.all()),
+              let source = CGEventSource(stateID: .hidSystemState),
+              let pointer = CGEvent(source: nil)?.location,
+              let down = event(.leftMouseDown, at: pointer, on: window, from: source),
+              let up = event(.leftMouseUp, at: pointer, on: window, from: source) else { return false }
+        source.localEventsSuppressionInterval = 0
+        down.post(tap: .cgSessionEventTap)
+        usleep(15_000)
+        up.post(tap: .cgSessionEventTap)
+        return true
+    }
+
     private static func event(_ type: CGEventType, at point: CGPoint, on window: BarWindow, from source: CGEventSource) -> CGEvent? {
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left),
               // The window number; Core Graphics has no public name for this field.

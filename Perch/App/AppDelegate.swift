@@ -87,8 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .filter(\.isRevealed)
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { _ in
-                // Not while an icon opened from the drawer or search is showing its menu.
-                guard menuBar.visibility.isRevealed, !menuBar.isTemporaryReveal, !engine.isArranging else { return }
+                guard menuBar.visibility.isRevealed, !engine.isArranging else { return }
                 Task { await captureVisible() }
             }
             .store(in: &cancellables)
@@ -271,14 +270,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opens an icon's menu. A hidden icon opens right where you are (under
     /// Perch's bar, or under the menu bar), without coming into the menu bar.
-    /// Only if that fails does it come out just until its menu closes.
+    /// Only if that fails does that one icon come out, until its menu closes.
     private func open(_ item: MenuBarItem, at point: NSPoint? = nil) async {
         guard item.section == .hidden else {
             ItemOpener.open(item)
             return
         }
         if await MenuMirror.open(item, at: point ?? defaultMenuPoint()) != .failed { return }
-        menuBar.openTemporarily(item)
+        await ItemOpener.openInBar(item, engine: engine)
     }
 
     /// Opens an icon clicked in Perch's bar. True when Perch's bar should
@@ -289,11 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let opening = drawer.generation
         let stillWanted = { [weak self] in self?.drawer.isOpen == true && self?.drawer.generation == opening }
         switch await MenuMirror.open(item, at: point, stillWanted: stillWanted) {
-        case .picked: return true
-        case .dismissed, .panel: return false
+        case .picked, .window: return true
+        case .dismissed, .panel, .clicked: return false
         case .failed:
             guard stillWanted() else { return false }
-            menuBar.openTemporarily(item)
+            Task { await ItemOpener.openInBar(item, engine: engine) }
             return true
         }
     }
