@@ -62,15 +62,21 @@ enum IconMover {
     private static let turn = NSLock()
     private static let log = Logger(subsystem: "com.georgebrothers.perch", category: "move")
 
-    /// Different ways to aim, for when an icon doesn't land.
-    enum Aim: String {
-        /// By where the target was before the icon was lifted out of the bar.
-        case beforeLift
-        /// By where it is after.
-        case afterLift
+    /// Where to drop an icon to land it left of another. Its new neighbors slide left
+    /// by its width to make room, and macOS may go by where they were or where they end up.
+    enum Aim: String, CaseIterable {
+        /// Between the two: right either way, unless the icon is much wider than its neighbors.
+        case halfway
+        case still
+        case slid
 
-        /// What a pass tries, in turn.
-        static let attempts: [Aim] = [.beforeLift, .afterLift, .beforeLift]
+        func x(for icon: CGRect, leftOf target: CGRect) -> CGFloat {
+            switch self {
+            case .halfway: target.minX - icon.width / 2
+            case .still: target.minX + 2
+            case .slid: target.minX - icon.width + 2
+            }
+        }
     }
 
     /// Whether this event is one Perch posted, so its click monitors skip it.
@@ -110,7 +116,8 @@ enum IconMover {
 
     /// The ⌘-drag itself. Your clicks wait until it returns.
     private static func drag(_ icon: CGWindowID, leftOf target: CGWindowID, aim: Aim) -> Bool {
-        guard let moving = BarWindow.now(icon), let anchor = BarWindow.now(target), isOnBar(anchor),
+        guard let moving = BarWindow.now(icon), let anchor = BarWindow.now(target),
+              isOnBar(anchor, x: aim.x(for: moving.frame, leftOf: anchor.frame)),
               let source = PointerGuard.source(),
               let pointer = CGEvent(source: nil)?.location,
               // Both exist before the press: a press must always get its release.
@@ -126,19 +133,17 @@ enum IconMover {
         }
         // Lifted once its window jumps to the pointer, about 15 ms later. It would
         // show there, so the release follows at once: it's gone within a frame.
+        // Never later than 60 ms: from about 100 ms macOS takes it for dragged off the
+        // bar, and turns the icon off. Too early does no harm, the icon stays put.
         var lifted = BarWindow.frame(of: moving.id)
-        let deadline = Date().addingTimeInterval(0.25)
+        let deadline = Date().addingTimeInterval(0.06)
         while Date() < deadline, let now = lifted, now.origin == moving.frame.origin {
             usleep(300)
             lifted = BarWindow.frame(of: moving.id)
         }
 
-        // The icon's left edge goes a hair past the target's: macOS then puts it just left of the target.
-        var edge = anchor.frame.minX
-        if aim == .afterLift, let now = BarWindow.frame(of: anchor.id),
-           // Lifting shifts neighbors by the icon's width at most; more is a layout still in motion.
-           abs(now.minX - edge) <= moving.frame.width + 4 { edge = now.minX }
-        PointerGuard.shared.deliver(up, as: .perch, landingAt: CGPoint(x: edge + 2, y: anchor.frame.midY))
+        let x = aim.x(for: moving.frame, leftOf: anchor.frame)
+        PointerGuard.shared.deliver(up, as: .perch, landingAt: CGPoint(x: x, y: anchor.frame.midY))
         // Until the menu bar has taken the drop in, a click anywhere would still
         // knock the icon out of the bar. So yours wait a moment longer.
         let droppedAt = Date()
@@ -149,20 +154,23 @@ enum IconMover {
         return true
     }
 
-    /// Whether a drop at the left end of this window lands in a menu bar that's
-    /// showing. Anywhere else (a bar that's out of view in full screen or hides
+    /// Whether a drop at `x`, by this window, lands in a menu bar that's showing.
+    /// Anywhere else (a bar that's out of view in full screen or hides
     /// automatically, the middle of a display on the left) turns the icon off.
-    private static func isOnBar(_ window: BarWindow) -> Bool {
-        let frame = window.frame
-        var display = CGDirectDisplayID()
-        var count: UInt32 = 0
-        CGGetDisplaysWithPoint(CGPoint(x: frame.minX + 2, y: frame.midY), 1, &display, &count)
-        if count > 0 { return window.isOnScreen && abs(CGDisplayBounds(display).minY - frame.minY) < 2 }
-        // Off every screen, like the hidden icons: go by the icons showing in the same bar.
+    private static func isOnBar(_ window: BarWindow, x: CGFloat) -> Bool {
+        func isAtTop(_ point: CGPoint) -> Bool? {
+            var display = CGDirectDisplayID()
+            var count: UInt32 = 0
+            CGGetDisplaysWithPoint(point, 1, &display, &count)
+            return count > 0 ? abs(CGDisplayBounds(display).minY - window.frame.minY) < 2 : nil
+        }
+        // Hidden icons are off every screen.
+        guard isAtTop(CGPoint(x: x, y: window.frame.midY)) != false else { return false }
+        // The window itself may not be drawn: hidden, or no room for it beside the
+        // notch. So go by the icons to its right in the same bar.
         return BarWindow.all().contains {
-            $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX > frame.minX && abs($0.frame.minY - frame.minY) < 2
-                && CGGetDisplaysWithPoint(CGPoint(x: $0.frame.midX, y: $0.frame.midY), 1, &display, &count) == .success
-                && count > 0 && abs(CGDisplayBounds(display).minY - frame.minY) < 2
+            $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX >= window.frame.minX && abs($0.frame.minY - window.frame.minY) < 2
+                && isAtTop(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) == true
         }
     }
 

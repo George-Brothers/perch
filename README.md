@@ -54,7 +54,7 @@ If macOS won't open a copy of Perch built on another Mac, open System Settings �
 
 macOS has no API for hiding another app's menu bar icon. Perch adds a divider item and, when hiding, stretches it thousands of points wide. Everything to its left is pushed off the screen. Shrinking the divider brings them back.
 
-Perch moves icons the way macOS does, with a ⌘-drag, but it addresses the drag to the icon's own window. Nothing under your pointer gets clicked, and the pointer doesn't move. If you click while an icon is moving, your click waits a few hundredths of a second and then goes through. A move takes about a fifth of a second and works for every app's icons. macOS saves the new order itself, and nothing restarts. If an icon doesn't land, Perch tries again, and tells you in Arrange if it still can't.
+Perch moves icons the way macOS does, with a ⌘-drag, but it addresses the drag to the icon's own window. Nothing under your pointer gets clicked, and the pointer doesn't move. If you click while an icon is moving, your click waits a few hundredths of a second and then goes through. A move usually takes under a second, most of it macOS sliding the other icons over, and works for every app's icons. macOS saves the new order itself, and nothing restarts. If an icon doesn't land, Perch tries again, and tells you in Arrange if it still can't.
 
 Accessibility tells Perch where each icon is. A hidden icon sits off screen, so when Perch clicks it, its menu opens off screen too. Perch reads that menu, closes it, and shows the same items as its own menu; picking one presses the real item. A panel is moved under Perch's bar. If a menu can't be copied or moved (OneDrive's), the icon comes into the menu bar until you close its menu.
 

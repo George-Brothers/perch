@@ -146,7 +146,36 @@ final class LayoutEngine: ObservableObject {
             .filter { $0.isInMenuBar && $0.isMovable && preferences.priority(for: $0.key) == .shown }
             .map { ($0.frame.midX, .icon($0.key)) }
         if let perch = menuBar.perchFrame() { spots.append((perch.midX, .perch)) }
-        return spots.sorted { $0.x < $1.x }.map(\.spot)
+        return unshuffled(spots.sorted { $0.x < $1.x }.map(\.spot))
+    }
+
+    /// Everything set to show, in the order it had when it last fit.
+    private var orderThatFit: [Spot] = (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).map { $0.isEmpty ? .perch : .icon($0) } {
+        didSet {
+            guard orderThatFit != oldValue else { return }
+            UserDefaults.standard.set(orderThatFit.map { if case .icon(let key) = $0 { key } else { "" } }, forKey: Self.orderKey)
+        }
+    }
+    private static let orderKey = "shownOrder"
+
+    /// More icons are right of the divider than there's room for. Something Perch
+    /// can't see yet may take room too (macOS's recording sign), so also look for
+    /// an icon that's been pushed under the notch.
+    private var isOverfull: Bool {
+        guard let room, let screen = menuBar.screen else { return false }
+        let shown = items.filter { $0.section == .shown && $0.isMovable && !stuck.contains($0.key) }
+        return shown.reduce(perchBarWidth ?? 0) { $0 + $1.barWidth } > room
+            || shown.contains { $0.barMinX < Self.leftBound(of: screen) }
+    }
+
+    /// macOS doesn't draw icons there's no room for, and shuffles the rest until
+    /// they fit. Until then, go by the order you had.
+    private func unshuffled(_ spots: [Spot]) -> [Spot] {
+        guard isOverfull else { return spots }
+        let present = Set(spots)
+        var known = orderThatFit.filter(present.contains)
+        let isKnown = Set(known)
+        return spots.map { isKnown.contains($0) ? known.removeFirst() : $0 }
     }
 
     private func insertionIndex(for anchor: Anchor, in order: [Spot]) -> Int {
@@ -253,6 +282,7 @@ final class LayoutEngine: ObservableObject {
         perchWidth = perchBarWidth
         hasScanned = true
         measureRoom()
+        if !isOverfull { orderThatFit = shownOrder(in: items) }
         return items
     }
 
@@ -329,6 +359,8 @@ final class LayoutEngine: ObservableObject {
             if let edge = menuBar.dividerFrame()?.maxX, let scannedEdge, abs(edge - scannedEdge) > 0.5 { triggered(after: 1.5) }
         }
 
+        // An app coming or going makes the icons slide; one could be mistaken for another.
+        if queued == nil { await Task.detached(priority: .userInitiated) { IconMover.waitUntilStill() }.value }
         await scan()
         let asked = queued != nil
         var overflowBefore: Set<String> = []
@@ -339,7 +371,7 @@ final class LayoutEngine: ObservableObject {
         let revision = queuedRevision
         let started = Date()
         var total = 0
-        for aim in IconMover.Aim.attempts {
+        for aim in IconMover.Aim.allCases {
             let moves = neededMoves(for: order)
             log.debug("\(aim.rawValue, privacy: .public): \(moves.count, privacy: .public) to move, divider at \(Int(self.menuBar.dividerFrame()?.maxX ?? -1), privacy: .public)")
             guard !moves.isEmpty else { break }
@@ -395,9 +427,11 @@ final class LayoutEngine: ObservableObject {
     /// Checked before every move.
     private var canGoOn: Bool { !isStopping && !MenuBarSpacing.isApplying && !AppRestarter.screenIsLocked && isBarShowing }
 
-    /// No typing, clicking or pointer movement for a moment.
+    /// No typing, clicking or scrolling for a moment. Moving the pointer is fine.
     private var isIdle: Bool {
-        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) > 0.7 // ~0: any event
+        [CGEventType.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel].allSatisfy {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) > 0.7
+        }
     }
 
     /// A pass was due while a full-screen Space hid the bar.
@@ -446,7 +480,7 @@ final class LayoutEngine: ObservableObject {
         if let perch = menuBar.perchFrame() { placed.append((perch.midX, .perch)) }
         placed.sort { $0.x < $1.x }
         let left = placed.filter { $0.x < divider.maxX }.map(\.spot)
-        let right = placed.filter { $0.x >= divider.maxX }.map(\.spot)
+        let right = unshuffled(placed.filter { $0.x >= divider.maxX }.map(\.spot))
 
         // Icons that appeared since then go at the left end, where macOS puts new ones.
         let present = Set(placed.map(\.spot))
@@ -500,7 +534,7 @@ final class LayoutEngine: ObservableObject {
         let used = shown.reduce(0) { $0 + $1.barWidth } + (perchBarWidth ?? 0)
         let first = shown.first.map { Post.spot(.icon($0.key)) }
         let before = used + item.barWidth <= (room ?? 0) ? first : nil
-        for aim in IconMover.Aim.attempts {
+        for aim in IconMover.Aim.allCases {
             await IconMover.waitForButtons()
             guard canGoOn else { break }
             menuBar.barWillChange()
@@ -571,12 +605,19 @@ final class LayoutEngine: ObservableObject {
         return order.count
     }
 
+    /// How close to the notch macOS draws an icon. One a point closer isn't drawn at all.
+    private static let notchGap: CGFloat = 20
+
+    private static func leftBound(of screen: NSScreen) -> CGFloat {
+        screen.auxiliaryTopRightArea.map { $0.minX + notchGap } ?? screen.frame.midX
+    }
+
     /// Room between the notch (or the middle of the screen, where app menus
     /// can reach on screens without one) and the clock and Control Center.
     private func measureRoom() {
         guard let screen = menuBar.screen else { return }
         let inBar = items.filter { $0.isInMenuBar && MenuBarGeometry.isInMenuBar($0.frame, of: screen) }
-        let leftBound = screen.auxiliaryTopRightArea?.minX ?? screen.frame.midX
+        let leftBound = Self.leftBound(of: screen)
         let rightBound = inBar.filter(\.isFixed).map(\.barMinX).min() ?? screen.frame.maxX
         // Icons macOS places itself (Live Activities, the mic dot) or wouldn't move take room too.
         let reserved = inBar.filter { (!$0.isMovable && !$0.isFixed || stuck.contains($0.key)) && $0.section == .shown }.reduce(0) { $0 + $1.barWidth }
@@ -593,8 +634,7 @@ final class LayoutEngine: ObservableObject {
         if self.room != room { self.room = room }
         let defaults = UserDefaults.standard
         if let builtIn = NSScreen.screens.first(where: \.isBuiltIn) {
-            let left = builtIn.auxiliaryTopRightArea?.minX ?? builtIn.frame.midX
-            defaults.set(Double(builtIn.frame.maxX - left), forKey: Self.laptopWidthKey)
+            defaults.set(Double(builtIn.frame.maxX - Self.leftBound(of: builtIn)), forKey: Self.laptopWidthKey)
         }
         var laptop: CGFloat?
         if !screen.isBuiltIn, let width = defaults.object(forKey: Self.laptopWidthKey) as? Double {
