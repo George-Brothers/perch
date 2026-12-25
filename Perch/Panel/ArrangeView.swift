@@ -118,7 +118,8 @@ struct ArrangeBar: View {
     private func zone(_ row: Row) -> some View {
         let slots = rows[row] ?? []
         let targeted = drag != nil && drag?.slot != .split && targetRow == row && drag?.from != row
-        return HStack(spacing: engine.iconGap) {
+        // Each icon is as wide as its place in the bar, space around it included.
+        return HStack(spacing: 0) {
             if row == .bar {
                 ForEach(pinned) { item in pinnedView(item) }
             }
@@ -195,7 +196,7 @@ struct ArrangeBar: View {
         case .icon(let key):
             if let item = item(key) {
                 BarIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                        width: item.frame.width, maxHeight: height,
+                        width: item.barWidth, maxHeight: height,
                         note: waitingNote(for: item, in: row),
                         clickable: onOpenItem != nil && !engine.isArranging)
                     .opacity(drag?.slot == slot ? 0 : (row == .hidden ? 0.5 : 1))
@@ -209,7 +210,7 @@ struct ArrangeBar: View {
     /// end of the menu bar itself, so they're shown there and can't be dragged.
     private func pinnedView(_ item: MenuBarItem) -> some View {
         BarIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                width: item.frame.width, maxHeight: height, clickable: false,
+                width: item.barWidth, maxHeight: height, clickable: false,
                 tooltip: item.isLiveActivity
                     ? "\(item.displayName) Live Activity. macOS always puts these at the left end of the menu bar, so Perch makes room for them. It goes away when the app ends it."
                     : "\(item.displayName). macOS places this one itself.")
@@ -270,15 +271,11 @@ struct ArrangeBar: View {
                 drag?.location = value.location
             }
             .onEnded { value in
-                // Let go well away from the strip: you changed your mind.
-                // A scrolled strip is wider than what's showing, so also check the window.
-                let p = value.location
-                let mouse = NSEvent.mouseLocation
-                let inWindow = NSApp.windows.contains {
-                    $0 is PerchPanel && $0.isVisible && $0.frame.insetBy(dx: -40, dy: -height).contains(mouse)
-                }
-                guard inWindow, p.y > -height, p.y < height * 2, p.x > -40, p.x < stripWidth + 40 else {
-                    arrangeLog.debug("dropped outside Arrange; nothing moves")
+                // Let go well above or below the strip: you changed your mind.
+                // Anything near it counts, the menu bar itself included, and
+                // past either end is that end.
+                guard value.location.y > -90, value.location.y < height + 90 else {
+                    arrangeLog.debug("dropped away from Arrange; nothing moves")
                     return
                 }
                 commit()

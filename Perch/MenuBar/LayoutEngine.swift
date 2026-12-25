@@ -157,14 +157,13 @@ final class LayoutEngine: ObservableObject {
 
     /// Perch's own x position, so Arrange can show where it sits among the icons.
     @Published private(set) var perchMinX: CGFloat?
+    /// How much of the bar Perch's item takes up.
     @Published private(set) var perchWidth: CGFloat?
     /// Room for icons in the bar on this screen, in points.
     @Published private(set) var room: CGFloat?
     /// The room a MacBook's own screen would have, when you're on another
     /// display. Learned the last time Perch saw the built-in screen.
     @Published private(set) var laptopRoom: CGFloat?
-    /// The space between icons in the bar.
-    @Published private(set) var iconGap: CGFloat = 8
 
     /// Set to show, but in Hidden because the menu bar is full.
     func isWaitingForRoom(_ item: MenuBarItem) -> Bool {
@@ -238,7 +237,7 @@ final class LayoutEngine: ObservableObject {
             return item
         }
         perchMinX = menuBar.perchFrame()?.minX
-        perchWidth = menuBar.perchFrame()?.width
+        perchWidth = perchBarWidth
         hasScanned = true
         measureRoom()
         return items
@@ -302,11 +301,14 @@ final class LayoutEngine: ObservableObject {
         let asked = queued != nil
         var overflowBefore: Set<String> = []
         if asked { overflowBefore = Set(items.filter(isWaitingForRoom).map(\.key)) }
+        // Set once, for the whole pass: a move that missed must not change the goal.
+        let order = queued ?? shownOrder(in: items)
         let started = Date()
         var total = 0
         for aim in IconMover.Aim.allCases {
             let revision = queuedRevision
-            let moves = neededMoves()
+            let moves = neededMoves(for: order)
+            log.debug("\(aim.rawValue, privacy: .public): \(moves.count, privacy: .public) to move, divider at \(Int(self.menuBar.dividerFrame()?.maxX ?? -1), privacy: .public)")
             guard !moves.isEmpty else { break }
             for move in moves {
                 await IconMover.waitForQuietMouse(forRest: !asked)
@@ -321,7 +323,7 @@ final class LayoutEngine: ObservableObject {
             }
             await scan()
         }
-        let missed = neededMoves()
+        let missed = neededMoves(for: order)
         if total > 0 {
             let time = Int(Date().timeIntervalSince(started) * 1000)
             log.notice("made \(total, privacy: .public) moves in \(time, privacy: .public) ms; \(missed.count, privacy: .public) didn't land")
@@ -355,8 +357,8 @@ final class LayoutEngine: ObservableObject {
         case divider
     }
 
-    /// What's out of place now, as moves.
-    private func neededMoves() -> [BarOrder.Move<Post>] {
+    /// What's out of place now, as moves. `order` is everything set to show.
+    private func neededMoves(for order: [Spot]) -> [BarOrder.Move<Post>] {
         guard let divider = menuBar.dividerFrame() else { return [] }
         var placed: [(x: CGFloat, spot: Spot)] = items
             .filter { $0.isInMenuBar && $0.isMovable && !stuck.contains($0.key) }
@@ -366,9 +368,9 @@ final class LayoutEngine: ObservableObject {
         let left = placed.filter { $0.x < divider.maxX }.map(\.spot)
         let right = placed.filter { $0.x >= divider.maxX }.map(\.spot)
 
-        // Icons that appeared since you set the order go where they are now.
+        // Icons that appeared since then go at the left end, where macOS puts new ones.
         let present = Set(placed.map(\.spot))
-        var order = (queued ?? shownOrder(in: items)).filter(present.contains)
+        var order = order.filter(present.contains)
         for spot in shownOrder(in: items) where present.contains(spot) && !order.contains(spot) { order.insert(spot, at: 0) }
         let shown = fitting(order, asked: queued != nil)
         let showing = Set(shown)
@@ -430,7 +432,8 @@ final class LayoutEngine: ObservableObject {
         return order.filter { $0 == .perch || kept.contains($0) }
     }
 
-    private var perchBarWidth: CGFloat? { menuBar.perchFrame().map { $0.width + 16 } }
+    /// Perch's item with the space macOS leaves around it.
+    private var perchBarWidth: CGFloat? { menuBar.perchFrame().map { $0.width + CGFloat(MenuBarSpacing.current) } }
 
     /// The leftmost place in `order` where `spot` would still fit.
     private func firstFit(for spot: Spot, in order: [Spot]) -> Int {
@@ -452,7 +455,7 @@ final class LayoutEngine: ObservableObject {
         // Icons macOS places itself (Live Activities, the mic dot) take room too.
         let reserved = inBar.filter { !$0.isMovable && !$0.isFixed && $0.section == .shown }.reduce(0) { $0 + $1.barWidth }
         publishRoom(rightBound - leftBound - reserved, screen: screen, rightBound: rightBound,
-                    reserved: reserved, gap: gap(in: inBar))
+                    reserved: reserved)
     }
 
     private static let laptopWidthKey = "laptopBarWidth"
@@ -460,9 +463,8 @@ final class LayoutEngine: ObservableObject {
     /// Publishes the room on this screen and, on another display, the room
     /// a MacBook's screen would have (the part right of its notch, minus the
     /// same clock and Control Center).
-    private func publishRoom(_ room: CGFloat, screen: NSScreen, rightBound: CGFloat, reserved: CGFloat, gap: CGFloat) {
+    private func publishRoom(_ room: CGFloat, screen: NSScreen, rightBound: CGFloat, reserved: CGFloat) {
         if self.room != room { self.room = room }
-        if iconGap != gap { iconGap = gap }
         let defaults = UserDefaults.standard
         if let builtIn = NSScreen.screens.first(where: \.isBuiltIn) {
             let left = builtIn.auxiliaryTopRightArea?.minX ?? builtIn.frame.midX
@@ -473,16 +475,6 @@ final class LayoutEngine: ObservableObject {
             laptop = CGFloat(width) - (screen.frame.maxX - rightBound) - reserved
         }
         if laptopRoom != laptop { laptopRoom = laptop }
-    }
-
-    /// The space macOS leaves between neighboring icons, from the bar itself.
-    private func gap(in items: [MenuBarItem]) -> CGFloat {
-        let shown = items.filter { $0.section == .shown }.sorted { $0.frame.minX < $1.frame.minX }
-        let gaps = zip(shown, shown.dropFirst())
-            .map { $1.frame.minX - $0.frame.maxX }
-            .filter { $0 >= 0 && $0 < 40 }
-            .sorted()
-        return gaps.isEmpty ? 8 : gaps[gaps.count / 2]
     }
 
     // MARK: - Triggers

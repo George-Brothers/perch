@@ -30,17 +30,11 @@ final class MenuBarController: NSObject, ObservableObject {
     private enum Autosave {
         static let perchNames = ["PerchIcon", "PerchIconB"]
         static let dividerNames = ["PerchHiddenDivider", "PerchHiddenDividerB"]
-        static let all = perchNames + dividerNames
         private static let perchKey = "perchItemName"
         private static let dividerKey = "dividerItemName"
 
         static var perch: String { current(perchNames, perchKey) }
         static var hidden: String { current(dividerNames, dividerKey) }
-
-        static func resetNames() {
-            UserDefaults.standard.removeObject(forKey: perchKey)
-            UserDefaults.standard.removeObject(forKey: dividerKey)
-        }
 
         private static func current(_ names: [String], _ key: String) -> String {
             UserDefaults.standard.string(forKey: key).flatMap { names.contains($0) ? $0 : nil } ?? names[0]
@@ -113,7 +107,6 @@ final class MenuBarController: NSObject, ObservableObject {
     private var hiddenDivider: NSStatusItem!
     private var cancellables = Set<AnyCancellable>()
     private var placementAttempts = 0
-    private var hasReset = false
     private var barClickMonitor: Any?
     private var dividerMoveObserver: NSObjectProtocol?
     /// The divider's right edge when last seen, in screen points.
@@ -156,22 +149,6 @@ final class MenuBarController: NSObject, ObservableObject {
             apply()
             return
         }
-        guard perchIsRightOfDivider() else {
-            // The bird ended up on the hidden side, so hiding would hide Perch
-            // itself. Put Perch back next to Control Center, once. If macOS
-            // still puts it on the wrong side, stay revealed rather than loop.
-            if hasReset {
-                log.error("Perch's items are still out of order; staying revealed")
-                visibility = .revealed
-                apply()
-            } else {
-                log.notice("Perch's items were out of order; resetting their positions")
-                hasReset = true
-                resetPositions()
-            }
-            return
-        }
-        hasReset = false
         visibility = .collapsed
         apply()
     }
@@ -280,25 +257,6 @@ final class MenuBarController: NSObject, ObservableObject {
         if perchItem.isVisible, let frame = perchItem.button?.window?.frame, frame.height > 0 { return frame }
         guard let frame = hiddenDivider.button?.window?.frame, frame.height > 0 else { return nil }
         return NSRect(x: frame.maxX - 1, y: frame.minY, width: 1, height: frame.height)
-    }
-
-    /// Puts Perch's items back next to Control Center, in the right order.
-    func resetPositions() {
-        for item in [perchItem, hiddenDivider] {
-            if let item { NSStatusBar.system.removeStatusItem(item) }
-        }
-        let defaults = UserDefaults.standard
-        for name in Autosave.all {
-            defaults.removeObject(forKey: Self.positionKey(name))
-            defaults.removeObject(forKey: "NSStatusItem Visible \(name)")
-            defaults.removeObject(forKey: "NSStatusItem VisibleCC \(name)")
-        }
-        Autosave.resetNames()
-        hasPlaced = false
-        visibility = .revealed
-        seedPositionsIfNeeded()
-        createItems()
-        collapseOncePlaced()
     }
 
     // MARK: - Items
@@ -513,11 +471,6 @@ final class MenuBarController: NSObject, ObservableObject {
         hasPlaced = true
         collapse()
         onReady?()
-    }
-
-    private func perchIsRightOfDivider() -> Bool {
-        guard let perch = perchFrame(), let divider = screenFrame(of: hiddenDivider) else { return true }
-        return divider.maxX <= perch.minX + 1
     }
 
     /// Item frame converted to screen coordinates with a top-left origin,
