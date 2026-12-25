@@ -160,7 +160,9 @@ final class MenuBarController: NSObject, ObservableObject {
     /// The display whose menu bar holds Perch's items.
     var screen: NSScreen? {
         if perchItem.isVisible, let screen = perchItem.button?.window?.screen { return screen }
-        return anchorFrame().flatMap(PanelAnchorScreen.of) ?? NSScreen.main
+        // Hidden automatically, the bar can sit above its screen, on the display over it.
+        let frame = anchorFrame().flatMap { MenuBarGeometry.isInMenuBar(NSPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
+        return frame.flatMap(PanelAnchorScreen.of) ?? NSScreen.main
     }
 
     /// Bottom-left origin, like window frames. The divider's right edge is

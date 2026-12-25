@@ -70,7 +70,7 @@
 - Separate processes can share a bundle ID, so icon ids get `#app2` and so on.
 - `NSApp.terminate` called inside a main-actor task blocks the main queue while it waits (`.terminateLater`), so nothing async finishes. Call it from `RunLoop.main.perform`.
 - macOS can turn an event tap off mid-move when the Mac is busy (`tapDisabledByTimeout`); the filter turns itself back on while Perch holds an icon. A held click is never posted twice: late is fine, double isn't.
-- Now and then (1 in 80 in a test) an icon ignores the press and stays put. The next aim in the same pass gets it.
+- Now and then (about 1 in 100) an icon ignores the press and stays put. The next aim in the same pass gets it.
 - Window animations, and their completion handlers, don't run while the screen is locked. Windows of any app can't be read or pictured then either.
 - **An icon released away from the bar is turned off** (System Settings → Menu Bar), and relaunching its app doesn't bring it back. A real click during a move, or up to about 40 ms after the release, does exactly that. `PointerGuard` holds real clicks until the drop has registered, then replays them. An event copied in a tap loses a new mark when posted again: build a fresh one.
 - Try new event variants on throwaway icons only, with a new bundle id each time one gets turned off.

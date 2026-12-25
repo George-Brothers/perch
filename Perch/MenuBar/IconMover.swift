@@ -149,16 +149,21 @@ enum IconMover {
         return true
     }
 
-    /// Whether the left end of this frame is in a menu bar, or off every
-    /// screen like the hidden icons. With another display on the left, it could
-    /// be in the middle of that one, and a drop there would turn the icon off.
-    /// So would one on a bar that's out of view (full screen, or hidden automatically).
+    /// Whether a drop at the left end of this window lands in a menu bar that's
+    /// showing. Anywhere else (a bar that's out of view in full screen or hides
+    /// automatically, the middle of a display on the left) turns the icon off.
     private static func isOnBar(_ window: BarWindow) -> Bool {
         let frame = window.frame
         var display = CGDirectDisplayID()
         var count: UInt32 = 0
         CGGetDisplaysWithPoint(CGPoint(x: frame.minX + 2, y: frame.midY), 1, &display, &count)
-        return count == 0 || window.isOnScreen && abs(CGDisplayBounds(display).minY - frame.minY) < 2
+        if count > 0 { return window.isOnScreen && abs(CGDisplayBounds(display).minY - frame.minY) < 2 }
+        // Off every screen, like the hidden icons: go by the icons showing in the same bar.
+        return BarWindow.all().contains {
+            $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX > frame.minX && abs($0.frame.minY - frame.minY) < 2
+                && CGGetDisplaysWithPoint(CGPoint(x: $0.frame.midX, y: $0.frame.midY), 1, &display, &count) == .success
+                && count > 0 && abs(CGDisplayBounds(display).minY - frame.minY) < 2
+        }
     }
 
     /// Clicks the icon at the frame `icon` returns, hidden or not, addressed to its

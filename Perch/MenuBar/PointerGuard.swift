@@ -62,7 +62,9 @@ final class PointerGuard: @unchecked Sendable {
         while passed.wait(timeout: .now()) == .success {}
         event.location = pointer
         event.post(tap: .cgSessionEventTap)
-        return passed.wait(timeout: .now() + 0.1) == .success ? .passed : .late
+        // A click of yours needs the filter to put it in its place, so it gets
+        // longer. An icon in the air can't wait.
+        return passed.wait(timeout: .now() + (mark == .replay ? 0.5 : 0.1)) == .success ? .passed : .late
     }
 
     /// Posts an event that has to arrive at `point`: the one that drops an

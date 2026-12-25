@@ -360,7 +360,8 @@ final class LayoutEngine: ObservableObject {
             }
             await scan()
         }
-        guard queuedRevision == revision else {
+        // The bar may have gone out of view: a move that failed then isn't the icon's fault.
+        guard queuedRevision == revision, canGoOn else {
             arrangeAgain = true
             return
         }
