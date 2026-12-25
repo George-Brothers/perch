@@ -10,7 +10,7 @@ final class DrawerController {
     private let images: IconImages
     private var panel: PerchPanel?
     private var anchor: PanelAnchor?
-    /// Bumped on every open and close, so a click from an earlier opening can tell it's stale.
+    /// Bumped whenever the bar opens or closes or you press an icon, so an earlier press can tell it's stale.
     private(set) var generation = 0
 
     /// Opens the icon's own menu with its top-left corner at the point, and
@@ -81,7 +81,7 @@ final class DrawerController {
         let panel = PerchPanel(view) { [weak self] in self?.position() }
         // Menus open when you press, not when you let go.
         panel.onMouseDown = { [weak self, weak panel] event in
-            guard let self, let panel, event.type == .leftMouseDown, !event.modifierFlags.contains(.control), self.state.activeKey == nil,
+            guard let self, let panel, event.type == .leftMouseDown, !event.modifierFlags.contains(.control),
                   let item = self.icon(at: panel.convertPoint(toScreen: event.locationInWindow)), MenuMirror.isReady(item) else { return false }
             self.openItem(item)
             return true
@@ -90,7 +90,8 @@ final class DrawerController {
     }
 
     private func openItem(_ item: MenuBarItem) {
-        guard let panel, isOpen, state.activeKey == nil else { return }
+        guard let panel, isOpen, state.activeKey != item.key else { return }
+        generation += 1 // instead of one that's still opening
         // The menu drops from the clicked icon, just under Perch's bar,
         // which stays open like the menu bar does.
         let point = NSPoint(x: panel.frame.minX + (state.frames[item.key]?.minX ?? 0), y: panel.frame.minY - 2)
@@ -115,8 +116,9 @@ final class DrawerController {
             guard generation == opening else { return }
             state.activeKey = nil
             if shouldClose { return close() }
-            // Pressing another icon closes this menu and opens that icon.
-            if next == nil, NSEvent.pressedMouseButtons == 1, let other = icon(at: NSEvent.mouseLocation), other.key != item.key { next = other }
+            // Pressing another icon closes this menu and opens that icon. (Its menu had no
+            // reading ahead, or it would be open. By now you may have let go.)
+            if next == nil, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < 0.5, let other = icon(at: NSEvent.mouseLocation), other.key != item.key { next = other }
             if let next { openItem(next) } else { readAhead() }
         }
     }
@@ -129,7 +131,7 @@ final class DrawerController {
     }
 
     private func readAhead() {
-        if state.activeKey == nil, let item = icon(at: NSEvent.mouseLocation) { MenuMirror.readAhead(item) }
+        if let item = icon(at: NSEvent.mouseLocation), item.key != state.activeKey { MenuMirror.readAhead(item) }
     }
 
     private func position() {
