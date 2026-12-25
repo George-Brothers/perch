@@ -391,13 +391,10 @@ final class MenuBarController: NSObject, ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
             }
         }
-        for (name, isStart) in [("beginMenuTrackingNotification", true), ("endMenuTrackingNotification", false)] {
-            DistributedNotificationCenter.default().publisher(for: .init("com.apple.HIToolbox." + name))
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if isStart { self?.menuTracking = (now, .infinity) } else { self?.menuTracking.ended = now }
-                }.store(in: &cancellables)
+        for (name, action) in [("begin", #selector(menuBegan)), ("end", #selector(menuEnded))] {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: action, name: .init("com.apple.HIToolbox.\(name)MenuTrackingNotification"),
+                object: nil, suspensionBehavior: .deliverImmediately)
         }
         barClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
@@ -408,18 +405,21 @@ final class MenuBarController: NSObject, ObservableObject {
     }
 
     private func barClicked(_ event: NSEvent) {
-        // Single clicks only, and not ⌘-drags.
-        guard event.clickCount == 1, !event.modifierFlags.contains(.command),
-              // First: the click may be closing a menu.
-              !MenuBarGeometry.isMenuOpen(), !closedMenu(event),
-              MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
+        // Not ⌘-drags. And the click may be closing a menu.
+        guard !event.modifierFlags.contains(.command), !closedMenu(event),
+              MenuBarGeometry.isInMenuBar(event.locationInWindow), !MenuBarGeometry.isMenuOpen() else { return }
+        // The app's menus may have changed since the last time.
+        defer { if let app = NSWorkspace.shared.menuBarOwningApplication { MenuBarGeometry.learnMenus(of: app.processIdentifier) } }
+        guard MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
         clicked(event)
-        // The app's menus may have changed since. If the click opened one after all, that wins.
-        if let app = NSWorkspace.shared.menuBarOwningApplication { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
+        // If the click opened one of them after all, that wins.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            if MenuBarGeometry.isMenuOpen() { self?.closePanels?() }
+            if MenuBarGeometry.isMenuOpen(besidesPerchs: true) { self?.closePanels?() }
         }
     }
+
+    @objc private func menuBegan() { menuTracking = (ProcessInfo.processInfo.systemUptime, .infinity) }
+    @objc private func menuEnded() { menuTracking.ended = ProcessInfo.processInfo.systemUptime }
 
     /// Whether this click closed an app's menu. Finder's is off the screen
     /// before Perch hears of the click.

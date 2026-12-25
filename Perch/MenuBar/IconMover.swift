@@ -41,7 +41,7 @@ enum IconMover {
     /// Drops the icon whose frame is `icon` directly left of the one at
     /// `target`. Call off the main thread; it takes about a tenth of a second.
     /// False if there was nothing to move. The caller checks where it landed.
-    static func move(_ icon: CGRect, leftOf target: CGRect, aim: Aim) -> Bool {
+    static func move(_ icon: CGRect, leftOf target: CGRect, aim: Aim, settling: useconds_t = 20_000) -> Bool {
         // Before any waiting: by then another icon could be where this one was.
         let windows = WindowInfo.icons()
         guard let moving = WindowInfo.holding(icon, among: windows), moving.frame.width < 2000, // never the divider
@@ -63,7 +63,7 @@ enum IconMover {
         }
         let isDropped = drag(moving.id, leftOf: anchor.id, aim: aim)
         PointerGuard.shared.end()
-        if isDropped { waitUntilStill() }
+        if isDropped { waitUntilStill(checking: settling) }
         return isDropped
     }
 
@@ -164,12 +164,12 @@ enum IconMover {
         return event
     }
 
-    /// Waits until the bar stops shifting (0.8 s at most).
-    static func waitUntilStill() {
+    /// Waits until the bar looks the same four times in a row.
+    static func waitUntilStill(checking interval: useconds_t = 20_000) {
         var last: [CGRect] = []
         var still = 0
         for _ in 0..<40 {
-            usleep(20_000)
+            usleep(interval)
             let now = WindowInfo.icons().map(\.frame)
             still = now == last ? still + 1 : 0
             if still >= 3 { return }
@@ -179,6 +179,6 @@ enum IconMover {
 
     /// Waits until no mouse button is down: you're in the middle of something.
     static func waitForButtons() async {
-        while PointerGuard.isButtonDown { try? await Task.sleep(for: .milliseconds(20)) }
+        while PointerGuard.isButtonDown { try? await Task.sleep(for: .milliseconds(5)) }
     }
 }

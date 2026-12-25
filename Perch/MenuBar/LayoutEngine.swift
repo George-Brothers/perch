@@ -251,7 +251,7 @@ final class LayoutEngine: ObservableObject {
 
     @discardableResult
     private func scan() async -> [MenuBarItem] {
-        permissions.refresh()
+        permissions.refreshAccessibility()
         guard permissions.hasAccessibility else {
             items = []
             return []
@@ -494,13 +494,13 @@ final class LayoutEngine: ObservableObject {
         )
     }
 
-    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim) async -> Bool {
+    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim, settling: useconds_t = 20_000) async -> Bool {
         // Frames as they are now: the move before this one shifted them.
         guard let icon = await currentFrame(of: move.item) else { return false }
         let target = if let before = move.before { await currentFrame(of: before) } else { await fixedFrame() }
         guard let target else { return false }
         return await Task.detached(priority: .userInitiated) {
-            IconMover.move(icon, leftOf: target, aim: aim)
+            IconMover.move(icon, leftOf: target, aim: aim, settling: settling)
         }.value
     }
 
@@ -530,7 +530,7 @@ final class LayoutEngine: ObservableObject {
             await IconMover.waitForButtons()
             guard canGoOn else { break }
             menuBar.barWillChange()
-            _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
+            _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim, settling: 6_000)
             if let x = await currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
         }
         putBack()
@@ -655,6 +655,7 @@ final class LayoutEngine: ObservableObject {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                MenuBarGeometry.forgetMenus()
                 self?.triggered(after: 1.5)
             }
         })

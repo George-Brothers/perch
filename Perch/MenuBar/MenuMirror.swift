@@ -43,6 +43,8 @@ enum MenuMirror {
         case panel
         case window
         case unreadable
+        /// The app stopped answering halfway.
+        case stalled
         case nothing
     }
 
@@ -67,11 +69,15 @@ enum MenuMirror {
     /// closed meanwhile, and then the copy shouldn't pop up on its own.
     static func open(_ item: MenuBarItem, at point: NSPoint,
                      stillWanted: () -> Bool = { true }) async -> Outcome {
-        if uncopyable.contains(Icon(item)) { return .failed }
-        if let ahead, Date().timeIntervalSince(ahead.started) > 5 { self.ahead = nil } // things change
-        readAhead(item)
+        if !isRead(item), uncopyable.contains(mark(item)) { return .failed }
+        // Things change, but not in the seconds between pointing and pressing.
+        if ahead?.icon != Icon(item) || Date().timeIntervalSince(ahead?.started ?? .distantPast) > 5 {
+            ahead = nil
+            readAhead(item)
+        }
         let entries = await ahead?.entries.value
         ahead = nil
+        guard stillWanted() else { return .dismissed }
         let result = if let entries { Result.menu(entries) } else { await click(item, at: point) }
         switch result {
         case .menu(let entries):
@@ -84,9 +90,12 @@ enum MenuMirror {
         case .nothing:
             log.notice("\(item.displayName, privacy: .public) was clicked and opened nothing")
             return .clicked
+        case .stalled:
+            return stillWanted() ? .failed : .dismissed
         case .unreadable:
             log.notice("\(item.displayName, privacy: .public) opened something Perch can't copy")
-            uncopyable.insert(Icon(item))
+            uncopyable.insert(mark(item))
+            UserDefaults.standard.set(Array(uncopyable), forKey: uncopyableKey)
             // Closed meanwhile: don't fall back to revealing the menu bar.
             return stillWanted() ? .failed : .dismissed
         }
@@ -101,30 +110,48 @@ enum MenuMirror {
         init(_ item: MenuBarItem) { (key, pid) = (item.key, item.pid) }
     }
 
-    /// Icons Perch couldn't copy. They go straight to the menu bar next time.
-    private static var uncopyable: Set<Icon> = []
+    /// Icons Perch couldn't copy. They go straight to the menu bar next time,
+    /// since finding out takes a second.
+    private static var uncopyable = Set(UserDefaults.standard.stringArray(forKey: uncopyableKey) ?? [])
+    private static let uncopyableKey = "uncopyable"
+
+    /// With the app's version: an update may change what its icon opens.
+    private static func mark(_ item: MenuBarItem) -> String {
+        let app = NSRunningApplication(processIdentifier: item.pid)?.bundleURL.flatMap(Bundle.init)
+        return "\(item.key) \(app?.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")"
+    }
 
     /// The menu of the icon you're pointing at in Perch's bar, so it's there when you click.
-    private static var ahead: (icon: Icon, started: Date, entries: Task<[Entry]?, Never>)?
+    /// `isRead` turns true once there is one.
+    private static var ahead: (icon: Icon, started: Date, entries: Task<[Entry]?, Never>, isRead: OSAllocatedUnfairLock<Bool>)?
 
     static func readAhead(_ item: MenuBarItem) {
         let icon = Icon(item), element = item.element, started = Date()
         if let ahead, ahead.icon == icon, started.timeIntervalSince(ahead.started) < 1 { return }
-        let entries = Task.detached(priority: .userInitiated) { closedMenu(of: element) }
-        ahead = (icon, started, entries)
+        let isRead = OSAllocatedUnfairLock(initialState: false)
+        let entries = Task.detached(priority: .userInitiated) {
+            let entries = closedMenu(of: element)
+            isRead.withLock { $0 = entries != nil }
+            return entries
+        }
+        ahead = (icon, started, entries, isRead)
         Task { if await entries.value == nil, ahead?.started == started { ahead = nil } }
     }
 
     /// It has a menu that's read, or will be in a moment.
     static func isReady(_ item: MenuBarItem) -> Bool { ahead?.icon == Icon(item) }
 
+    /// Its menu is read. While another menu is open nothing on the main actor
+    /// moves on, so this asks the reading itself.
+    static func isRead(_ item: MenuBarItem) -> Bool { isReady(item) && ahead?.isRead.withLock { $0 } == true }
+
     /// What's in an icon's menu, without opening it or clicking anything. Asking
     /// makes the app fill the menu in as if it opened. Nil if it has none, or only
     /// makes one when clicked.
     private nonisolated static func closedMenu(of element: AXUIElement) -> [Entry]? {
         AXUIElementSetMessagingTimeout(element, 0.3) // don't wait for an app that's stuck
-        guard let menu = menu(of: element) else { return nil }
-        let entries = entries(rows(of: menu), path: [], titles: [], levels: [])
+        guard let menu = menu(of: element), let rows = try? rows(of: menu) else { return nil }
+        let entries = entries(rows, path: [], titles: [], levels: [])
         return isReadable(entries) ? entries : nil
     }
 
@@ -164,9 +191,11 @@ enum MenuMirror {
         let started = Date()
         while Date().timeIntervalSince(started) < 1.8 {
             if let menu = menu(of: element) {
-                let entries = entries(rows(of: menu), path: [], titles: [], levels: [])
+                let items = try? rows(of: menu)
                 _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
                 closeLeftovers(of: element, pid: pid, besides: offScreenBefore, screens: screens, isClosing: true)
+                guard let items else { return .stalled }
+                let entries = entries(items, path: [], titles: [], levels: [])
                 return isReadable(entries) ? .menu(entries) : .unreadable
             }
             // A panel that just opened off screen: bring it under Perch's bar.
@@ -214,10 +243,16 @@ enum MenuMirror {
     /// be seen, and would keep icons from moving.
     private nonisolated static func closeLeftovers(of element: AXUIElement, pid: pid_t, besides before: Set<CGWindowID>, screens: [CGRect], isClosing: Bool = false) {
         func isOpen() -> Bool { !windowsOffScreen(of: pid, screens: screens).subtracting(before).isEmpty }
-        if isClosing { for _ in 0..<80 where isOpen() { usleep(5_000) } }
-        guard isOpen() else { return }
+        func waitUntilClosed() -> Bool {
+            for _ in 0..<80 {
+                if !isOpen() { return true }
+                usleep(5_000)
+            }
+            return !isOpen()
+        }
+        if isClosing ? waitUntilClosed() : !isOpen() { return }
         ItemOpener.press(element)
-        for _ in 0..<16 where isOpen() { usleep(25_000) }
+        _ = waitUntilClosed()
     }
 
     /// Menus and panels an app has open where no screen shows them.
@@ -257,19 +292,26 @@ enum MenuMirror {
         /// not usually both. A checkmark isn't part of it; it flips.
         var signature: String { "\(title)\u{1F}\(key)\u{1F}\(key.isEmpty ? 0 : modifiers)" }
 
-        /// The same plus the checkmark and, for a submenu, what's in it, for
+        /// The same plus the checkmark and everything in its submenus, for
         /// telling twins apart: if two "Disconnect" rows (or two "Connection"
         /// submenus) swapped, only these show it.
         var markedSignature: String {
-            signature + "\u{1F}" + (checked ? "1" : "0") + "\u{1F}" + rows.map(\.signature).joined(separator: "\u{1E}")
+            signature + "\u{1F}" + (checked ? "1" : "0") + "\u{1F}" + rows.map(\.markedSignature).joined(separator: "\u{1E}")
         }
     }
 
-    /// A menu's items, and the ones in its submenus down to `depth`.
-    private nonisolated static func rows(of menu: AXUIElement, depth: Int = .max) -> [Row] {
-        AX.elements(menu, kAXChildrenAttribute).map { element in
-            let values = AX.values(element, [kAXTitleAttribute, kAXEnabledAttribute, "AXMenuItemMarkChar", "AXMenuItemCmdChar",
-                                             "AXMenuItemCmdModifiers", kAXChildrenAttribute])
+    private struct Stalled: Error {}
+
+    /// A menu's items, and the ones in its submenus. Half a menu is no use, so it
+    /// throws if the app stops answering, or if there's no end to it (a menu can list a disk).
+    private nonisolated static func rows(of menu: AXUIElement, until deadline: Date = Date().addingTimeInterval(1)) throws -> [Row] {
+        AXUIElementSetMessagingTimeout(menu, 0.5)
+        guard let items = AX.values(menu, [kAXChildrenAttribute]) else { throw Stalled() }
+        return try (items[0] as? [AXUIElement] ?? []).map { element in
+            AXUIElementSetMessagingTimeout(element, 0.5)
+            guard Date() < deadline,
+                  let values = AX.values(element, [kAXTitleAttribute, kAXEnabledAttribute, "AXMenuItemMarkChar", "AXMenuItemCmdChar",
+                                                   "AXMenuItemCmdModifiers", kAXChildrenAttribute]) else { throw Stalled() }
             var row = Row(element: element)
             row.title = values[0] as? String ?? ""
             row.enabled = values[1] as? Bool ?? true
@@ -277,7 +319,7 @@ enum MenuMirror {
             row.key = values[3] as? String ?? ""
             row.modifiers = values[4] as? Int ?? 0
             row.submenu = (values[5] as? [AXUIElement])?.first { AX.string($0, kAXRoleAttribute) == "AXMenu" }
-            if depth > 0, let submenu = row.submenu { row.rows = rows(of: submenu, depth: depth - 1) }
+            if let submenu = row.submenu { row.rows = try rows(of: submenu, until: deadline) }
             return row
         }
     }
@@ -308,6 +350,13 @@ enum MenuMirror {
 
     /// Keeps the handler alive while its menu is up (menu items hold targets weakly).
     private static var handler: Handler?
+    private static weak var shown: NSMenu?
+
+    /// Closes the copied menu that's open, at once, to make way for the next one. False if none is.
+    static func dismiss() -> Bool {
+        shown?.cancelTrackingWithoutAnimation()
+        return shown != nil
+    }
 
     /// Shows the copied menu until it closes. True if you picked an item.
     private static func show(_ entries: [Entry], for item: MenuBarItem, at point: NSPoint) -> Bool {
@@ -315,6 +364,8 @@ enum MenuMirror {
         self.handler = handler
         let menu = NSMenu()
         add(entries, to: menu, handler: handler)
+        shown = menu
+        defer { shown = nil }
         menu.popUp(positioning: nil, at: point, in: nil)
         return handler.picked
     }
@@ -385,9 +436,8 @@ enum MenuMirror {
             }
         }
         guard let top = menu else { return }
-        var current = top
+        var items = (try? rows(of: top)) ?? []
         for (depth, index) in entry.path.enumerated() {
-            let items = rows(of: current, depth: 1)
             let isLast = depth == entry.path.count - 1
             // The menu may have changed since it was copied (an app can
             // reorder its submenus, or list disks that come and go). Take the
@@ -417,8 +467,7 @@ enum MenuMirror {
                 // Turned off since it was copied, say: don't leave the menu open off screen.
                 break
             }
-            guard let submenu = next.submenu else { break }
-            current = submenu
+            items = next.rows
         }
         // Couldn't find it: close the menu rather than leave it open off screen.
         log.notice("couldn't find the picked menu item; closing the menu")
