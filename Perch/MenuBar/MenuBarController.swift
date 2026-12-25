@@ -18,13 +18,6 @@ import os
 /// push it behind the notch.
 @MainActor
 final class MenuBarController: NSObject, ObservableObject {
-    enum Visibility {
-        case collapsed
-        case revealed
-
-        var isRevealed: Bool { self == .revealed }
-    }
-
     /// The names macOS saves the spots of Perch's items under. Earlier versions
     /// switched between two for each, so use whichever one is saved.
     private enum Autosave {
@@ -54,10 +47,11 @@ final class MenuBarController: NSObject, ObservableObject {
     private static let perchLength: CGFloat = 12
     private static let dividerLength: CGFloat = 4
 
-    @Published private(set) var visibility: Visibility = .revealed
+    /// Every icon is showing. Otherwise the hidden ones are off screen.
+    @Published private(set) var isRevealed = true
 
     var openArrange: (() -> Void)?
-    /// Called once Perch's items are placed, and again after a reset.
+    /// Called once Perch's items are placed and the first hide is done.
     var onReady: (() -> Void)?
     /// Something right of the divider appeared, went or changed width: a Live
     /// Activity, say, which macOS adds without any app launching. What fits
@@ -118,7 +112,6 @@ final class MenuBarController: NSObject, ObservableObject {
     init(preferences: Preferences) {
         self.preferences = preferences
         super.init()
-        removeRetiredItems()
         seedPositionsIfNeeded()
         createItems()
         observePreferences()
@@ -131,7 +124,7 @@ final class MenuBarController: NSObject, ObservableObject {
     /// Shows every icon in the bar: at launch, to picture icons for Perch's
     /// bar, and when Accessibility is turned off or exact pictures are turned on.
     func reveal() {
-        visibility = .revealed
+        isRevealed = true
         apply()
     }
 
@@ -140,11 +133,10 @@ final class MenuBarController: NSObject, ObservableObject {
         // divider has a real spot, hiding could hide the icons you want.
         guard hasAccessibility, hasPlaced else {
             log.notice("not hiding: Perch hasn't placed the divider with Accessibility yet")
-            visibility = .revealed
-            apply()
+            reveal()
             return
         }
-        visibility = .collapsed
+        isRevealed = false
         apply()
     }
 
@@ -160,9 +152,7 @@ final class MenuBarController: NSObject, ObservableObject {
     /// The display whose menu bar holds Perch's items.
     var screen: NSScreen? {
         if perchItem.isVisible, let screen = perchItem.button?.window?.screen { return screen }
-        // Hidden automatically, the bar can sit above its screen, on the display over it.
-        let frame = anchorFrame().flatMap { MenuBarGeometry.isInMenuBar(NSPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
-        return frame.flatMap(PanelAnchorScreen.of) ?? NSScreen.main
+        return PanelAnchorScreen.frame(anchor).flatMap(PanelAnchorScreen.of) ?? NSScreen.main
     }
 
     /// Bottom-left origin, like window frames. The divider's right edge is
@@ -176,33 +166,23 @@ final class MenuBarController: NSObject, ObservableObject {
     // MARK: - Items
 
     private func createItems() {
-        makePerchItem()
-        makeDivider()
+        perchItem = makeItem(Autosave.perch, length: Self.perchLength, label: "Perch")
+        perchItem.button?.toolTip = "Click for hidden icons. Right-click to arrange."
+        hiddenDivider = makeItem(Autosave.hidden, length: Self.dividerLength, label: "Perch divider")
+        watchDivider()
         apply()
     }
 
-    private func makePerchItem() {
-        perchItem = NSStatusBar.system.statusItem(withLength: Self.perchLength)
-        perchItem.autosaveName = Autosave.perch
-        if let button = perchItem.button {
+    private func makeItem(_ name: String, length: CGFloat, label: String) -> NSStatusItem {
+        let item = NSStatusBar.system.statusItem(withLength: length)
+        item.autosaveName = name
+        if let button = item.button {
             button.target = self
-            button.action = #selector(perchClicked(_:))
+            button.action = #selector(itemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("Perch")
-            button.toolTip = "Click for hidden icons. Right-click to arrange."
+            button.setAccessibilityLabel(label)
         }
-    }
-
-    private func makeDivider() {
-        hiddenDivider = NSStatusBar.system.statusItem(withLength: Self.dividerLength)
-        hiddenDivider.autosaveName = Autosave.hidden
-        if let button = hiddenDivider.button {
-            button.target = self
-            button.action = #selector(dividerClicked(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("Perch divider")
-        }
-        watchDivider()
+        return item
     }
 
     /// How long the bar takes to finish sliding icons around after Perch moves an item.
@@ -213,10 +193,6 @@ final class MenuBarController: NSObject, ObservableObject {
     /// one changes width. Perch growing or shrinking the divider itself moves
     /// its left edge, not this one. It costs nothing: AppKit reports it.
     private func watchDivider() {
-        if let dividerMoveObserver { NotificationCenter.default.removeObserver(dividerMoveObserver) }
-        dividerMoveObserver = nil
-        // A new divider starts a new baseline.
-        dividerRightEdge = nil
         settlesAt = Date().addingTimeInterval(Self.settleTime)
         guard let window = hiddenDivider.button?.window else { return }
         dividerMoveObserver = NotificationCenter.default.addObserver(
@@ -243,21 +219,8 @@ final class MenuBarController: NSObject, ObservableObject {
         dividerRightEdge = hiddenDivider.button?.window?.frame.maxX
     }
 
-    /// Earlier versions had an "Archived" divider. Remove its saved state.
-    private func removeRetiredItems() {
-        let defaults = UserDefaults.standard
-        for key in ["NSStatusItem Preferred Position PerchArchivedDivider",
-                    "NSStatusItem VisibleCC PerchArchivedDivider",
-                    "NSStatusItem Visible PerchArchivedDivider",
-                    "archivedSectionEnabled", "clickAction", "hasSeenWelcome", "rehideOnAppSwitch",
-                    "autoRehideEnabled", "rehideDelay", "rehideOnClickOutside",
-                    "searchEnabled", "searchKeyCode", "searchModifiers"] {
-            defaults.removeObject(forKey: key)
-        }
-    }
-
     private func apply() {
-        if visibility.isRevealed {
+        if isRevealed {
             hiddenDivider.length = Self.dividerLength
             hiddenDivider.button?.image = Self.dividerImage
             hiddenDivider.button?.toolTip = "Click to hide icons. Right-click to arrange."
@@ -279,13 +242,13 @@ final class MenuBarController: NSObject, ObservableObject {
         case .none:
             return
         case .line:
-            button.image = visibility.isRevealed ? Self.lineImage(alpha: 0.9) : Self.lineImage(alpha: 0.6)
+            button.image = Self.lineImage(alpha: isRevealed ? 0.9 : 0.6)
             perchItem.length = Self.lineImageWidth
             return
         case .icon:
             break
         }
-        let name = preferences.iconStyle.symbolName(revealed: visibility.isRevealed)
+        let name = preferences.iconStyle.symbolName(revealed: isRevealed)
         // Small and tight: Perch should take as little of the bar as possible.
         let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         let image = (NSImage(systemSymbolName: name, accessibilityDescription: "Perch")
@@ -303,35 +266,27 @@ final class MenuBarController: NSObject, ObservableObject {
     /// Perch's item as a line: a little taller and bolder than the divider,
     /// so it reads as something to click.
     private static func lineImage(alpha: CGFloat) -> NSImage {
-        let image = NSImage(size: NSSize(width: lineImageWidth, height: 14), flipped: false) { _ in
+        let image = line(size: NSSize(width: lineImageWidth, height: 14), inset: 1, thickness: 2, alpha: alpha)
+        image.accessibilityDescription = "Perch"
+        return image
+    }
+
+    private static let dividerImage = line(size: NSSize(width: 4, height: 12), inset: 1.5, thickness: 1.5, alpha: 0.55)
+
+    private static func line(size: NSSize, inset: CGFloat, thickness: CGFloat, alpha: CGFloat) -> NSImage {
+        let image = NSImage(size: size, flipped: false) { rect in
             let path = NSBezierPath()
-            path.move(to: NSPoint(x: lineImageWidth / 2, y: 1))
-            path.line(to: NSPoint(x: lineImageWidth / 2, y: 13))
-            path.lineWidth = 2
+            path.move(to: NSPoint(x: rect.midX, y: inset))
+            path.line(to: NSPoint(x: rect.midX, y: rect.maxY - inset))
+            path.lineWidth = thickness
             path.lineCapStyle = .round
             NSColor.black.withAlphaComponent(alpha).setStroke()
             path.stroke()
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Perch"
         return image
     }
-
-    private static let dividerImage: NSImage = {
-        let image = NSImage(size: NSSize(width: 4, height: 12), flipped: false) { _ in
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: 2, y: 1.5))
-            path.line(to: NSPoint(x: 2, y: 10.5))
-            path.lineWidth = 1.5
-            path.lineCapStyle = .round
-            NSColor.black.withAlphaComponent(0.55).setStroke()
-            path.stroke()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
 
     // MARK: - Placement
 
@@ -397,24 +352,15 @@ final class MenuBarController: NSObject, ObservableObject {
 
     // MARK: - Clicks and menu
 
+    /// Perch's item or its divider was clicked. Revealed, the divider is the
+    /// thin line; collapsed, it stretches under empty menu bar space, so a
+    /// click there may land on it.
+    @objc private func itemClicked(_ sender: NSStatusBarButton) { clicked(NSApp.currentEvent) }
+
     /// Click: show or hide icons (or the drawer). Right-click, Control-click
     /// or Option-click: Arrange, which also holds Settings and Quit.
-    @objc private func perchClicked(_ sender: NSStatusBarButton) {
-        if Self.wantsArrange(NSApp.currentEvent) {
-            openArrange?()
-        } else {
-            menuToggle()
-        }
-    }
-
-    /// Revealed, the divider is the thin line: a click hides. Collapsed, it
-    /// stretches under empty menu bar space, so a click there may land on it.
-    @objc private func dividerClicked(_ sender: NSStatusBarButton) {
-        if Self.wantsArrange(NSApp.currentEvent) {
-            openArrange?()
-        } else {
-            menuToggle()
-        }
+    private func clicked(_ event: NSEvent?) {
+        Self.wantsArrange(event) ? openArrange?() : menuToggle()
     }
 
     private static func wantsArrange(_ event: NSEvent?) -> Bool {
@@ -442,17 +388,13 @@ final class MenuBarController: NSObject, ObservableObject {
               // First: the click may be closing a menu.
               !MenuBarGeometry.isMenuOpen(),
               MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
-        if Self.wantsArrange(event) {
-            openArrange?()
-        } else {
-            menuToggle()
-        }
+        clicked(event)
     }
 
     /// Opens or closes Perch's bar. If the menu bar is showing everything
     /// (only right after launch), a click hides the extras instead.
     private func menuToggle() {
-        if visibility.isRevealed {
+        if isRevealed {
             // Without Accessibility, or before the divider has a real spot,
             // hiding could hide the icons you want; Arrange explains instead.
             if hasAccessibility && hasPlaced { collapse() } else { openArrange?() }

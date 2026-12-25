@@ -49,25 +49,17 @@ enum ItemOpener {
     }
 
     /// A menu is open, or a new window of the app's is hanging from the menu bar.
-    private static func isShowing(_ item: MenuBarItem, besides before: Set<Int>) -> Bool {
+    private static func isShowing(_ item: MenuBarItem, besides before: Set<CGWindowID>) -> Bool {
         MenuBarGeometry.isMenuOpen() || !windows(of: item.pid).subtracting(before).isEmpty
     }
 
     /// The app's windows near the top of a screen, where a menu bar icon's panel opens.
-    private static func windows(of pid: pid_t) -> Set<Int> {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                    kCGNullWindowID) as? [[String: Any]] else { return [] }
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let tops = NSScreen.screens.map { (top: primaryHeight - $0.frame.maxY, frame: $0.frame) }
-        return Set(list.compactMap { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  let number = window[kCGWindowNumber as String] as? Int,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), frame.height > 40,
-                  tops.contains(where: { frame.midX > $0.frame.minX && frame.midX < $0.frame.maxX
-                      && frame.minY >= $0.top && frame.minY < $0.top + 80 })
-            else { return nil }
-            return number
-        })
+    private static func windows(of pid: pid_t) -> Set<CGWindowID> {
+        let screens = NSScreen.topDownFrames
+        return Set(WindowInfo.visible().filter { window in
+            window.owner == pid && window.frame.height > 40 && screens.contains {
+                $0.minX < window.frame.midX && window.frame.midX < $0.maxX && (0..<80).contains(window.frame.minY - $0.minY)
+            }
+        }.map(\.id))
     }
 }

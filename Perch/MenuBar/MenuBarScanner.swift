@@ -24,7 +24,7 @@ enum MenuBarScanner {
         return await Task.detached(priority: .userInitiated) {
             // Perch's stretched divider spans thousands of points; an icon
             // that's turned off could seem to be inside it.
-            let barWindows = BarWindow.all().filter { $0.frame.width < 2000 }
+            let barWindows = WindowInfo.icons().filter { $0.frame.width < 2000 }
             let lock = NSLock()
             var found: [MenuBarItem] = []
             DispatchQueue.concurrentPerform(iterations: apps.count) { index in
@@ -47,7 +47,7 @@ enum MenuBarScanner {
         }.value
     }
 
-    private static func items(for app: AppInfo, barWindows: [BarWindow]) -> [MenuBarItem] {
+    private static func items(for app: AppInfo, barWindows: [WindowInfo]) -> [MenuBarItem] {
         let appElement = AXUIElementCreateApplication(app.pid)
         // A hung app must not stall the scan.
         AXUIElementSetMessagingTimeout(appElement, 0.25)
@@ -82,7 +82,7 @@ enum MenuBarScanner {
                 identifier: identifier,
                 label: label,
                 frame: frame,
-                window: BarWindow.holding(frame, among: barWindows)?.frame
+                window: WindowInfo.holding(frame, among: barWindows)?.frame
             ))
         }
         return result

@@ -8,7 +8,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController!
     private var engine: LayoutEngine!
-    private var settings: SettingsWindowController!
+    private var settings: HostedWindow!
     private var arrangePanel: PanelController!
     private var drawer: DrawerController!
     private var guide: HostedWindow!
@@ -41,12 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.menuBar = menuBar
         self.engine = engine
 
-        settings = SettingsWindowController { [weak self] in
+        settings = HostedWindow(title: "Perch Settings", autosaveName: "PerchSettingsWindow") { [weak self] _ in
             AnyView(SettingsView(preferences: preferences, permissions: permissions, engine: engine,
                                  onShowGuide: { self?.showGuide() }))
         }
 
-        arrangePanel = PanelController(model: engine) { [weak self] in
+        arrangePanel = PanelController { [weak self] in
             AnyView(ArrangePanelView(
                 engine: engine,
                 preferences: preferences,
@@ -82,12 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await images.capture(items.filter { $0.section != .notShowing && images.needsCapture($0) }) { !engine.isArranging }
         }
         menuBar.beforeFirstHide = captureVisible
-        menuBar.$visibility
+        menuBar.$isRevealed
             .removeDuplicates()
-            .filter(\.isRevealed)
+            .filter { $0 }
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { _ in
-                guard menuBar.visibility.isRevealed, !engine.isArranging else { return }
+                guard menuBar.isRevealed, !engine.isArranging else { return }
                 Task { await captureVisible() }
             }
             .store(in: &cancellables)
@@ -123,19 +123,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Turned off: forget the pictures.
                 guard on else { return images.clear() }
                 guard permissions.hasScreenRecording, !engine.isArranging,
-                      !menuBar.visibility.isRevealed else { return }
+                      !menuBar.isRevealed else { return }
                 Task {
                     menuBar.reveal()
                     try? await Task.sleep(for: .milliseconds(400))
                     await captureVisible()
                     // The reveal also starts the usual capture; let it finish first.
                     await images.waitUntilIdle()
-                    if menuBar.visibility.isRevealed { menuBar.collapse() }
+                    if menuBar.isRevealed { menuBar.collapse() }
                 }
             }
             .store(in: &cancellables)
 
-        let drawer = DrawerController(engine: engine, images: images, preferences: preferences)
+        let drawer = DrawerController(engine: engine, images: images)
         self.drawer = drawer
         drawer.onOpenItem = { [weak self] item, point in
             await self?.openFromBar(item, at: point) ?? true
@@ -147,7 +147,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.drawer.toggle(anchor: menuBar.anchor)
             return true
         }
-
 
         // Every icon is a Spotlight result; picking one opens its menu.
         spotlight = SpotlightIndex(engine: engine)

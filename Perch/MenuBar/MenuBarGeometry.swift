@@ -6,7 +6,7 @@ enum MenuBarGeometry {
     /// gives it) is in this screen's menu bar, including one auto-hidden above
     /// it. Checks both directions, so a display stacked above or below doesn't count.
     static func isInMenuBar(_ frame: CGRect, of screen: NSScreen) -> Bool {
-        let top = (NSScreen.screens.first?.frame.height ?? 0) - screen.frame.maxY
+        let top = screen.topDownFrame.minY
         return screen.frame.minX <= frame.minX && frame.minX < screen.frame.maxX
             && frame.minY > top - 60 && frame.minY < top + menuBarHeight(for: screen) + 4
     }
@@ -54,7 +54,7 @@ enum MenuBarGeometry {
             let spot = CGPoint(x: point.x, y: primaryHeight - point.y)
             let left = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }?.frame.minX ?? 0
             return spot.x - left >= menuWidths[front] ?? 0 && !isMenuOpen()
-                && !BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
+                && !WindowInfo.icons().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
         }
         guard error == .success, let element else { return false }
         var role: CFTypeRef?
@@ -82,14 +82,6 @@ enum MenuBarGeometry {
     /// Perch's own panels (drawer, Arrange) sit at menu level but aren't menus.
     @MainActor static var ignoredWindowNumbers: Set<Int> = []
 
-    /// Whether an icon's frame starts on `screen` (any display when nil),
-    /// including displays left of the main one, whose x is negative.
-    /// Hidden icons are pushed off the left edge of their bar's display.
-    static func isOnScreen(_ frame: CGRect, screen: NSScreen? = nil) -> Bool {
-        let screens = screen.map { [$0] } ?? NSScreen.screens
-        return screens.contains { $0.frame.minX <= frame.minX && frame.minX < $0.frame.maxX }
-    }
-
     /// Whether any app has a menu or menu bar panel open right now.
     /// Reads window levels and sizes only, so it needs no Screen Recording permission.
     ///
@@ -100,39 +92,18 @@ enum MenuBarGeometry {
     /// - a popover hanging from a menu bar icon.
     /// Overlay windows above level 1000 (dictation pills and the like) are ignored.
     @MainActor static func isMenuOpen() -> Bool {
-        guard let windows = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return false
-        }
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
-        // Window bounds use a top-left origin on the primary display; find each
-        // display's top edge and bar height in those terms (displays can be stacked).
-        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
-        let bars = NSScreen.screens.map { screen in
-            (frame: CGRect(x: screen.frame.minX, y: primaryTop - screen.frame.maxY,
-                           width: screen.frame.width, height: screen.frame.height),
-             height: menuBarHeight(for: screen))
-        }
-        for window in windows {
+        let bars = NSScreen.screens.map { (frame: $0.topDownFrame, height: menuBarHeight(for: $0)) }
+        return WindowInfo.visible().contains { window in
             // Perch's own panels sit at menu level but aren't menus.
-            if let number = window[kCGWindowNumber as String] as? Int, ignoredWindowNumbers.contains(number) { continue }
-            guard let layer = window[kCGWindowLayer as String] as? Int else { continue }
-            if layer == menuLevel { return true }
-            guard layer > 0, layer < 1000,
-                  let owner = window[kCGWindowOwnerName as String] as? String,
-                  !ignoredOwners.contains(owner),
-                  let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: boundsDict)
-            else { continue }
-            // Menu bar icons themselves are exactly bar-height. Anything taller
-            // that starts at or just under the menu bar is a panel hanging from it.
-            let top = CGPoint(x: bounds.midX, y: bounds.minY)
-            guard let bar = bars.first(where: { $0.frame.contains(top) }) else { continue }
-            if bounds.minY <= bar.frame.minY + bar.height + 4, bounds.height > bar.height + 4 {
-                return true
-            }
+            if ignoredWindowNumbers.contains(Int(window.id)) { return false }
+            if window.layer == menuLevel { return true }
+            guard (1..<1000).contains(window.layer), !window.ownerName.isEmpty, !ignoredOwners.contains(window.ownerName),
+                  // Menu bar icons themselves are exactly bar-height. Anything taller
+                  // that starts at or just under the menu bar is a panel hanging from it.
+                  let bar = bars.first(where: { $0.frame.contains(CGPoint(x: window.frame.midX, y: window.frame.minY)) })
+            else { return false }
+            return window.frame.minY <= bar.frame.minY + bar.height + 4 && window.frame.height > bar.height + 4
         }
-        return false
     }
 }

@@ -32,16 +32,10 @@ enum MenuMirror {
         let levels: [[String]]
     }
 
-    /// What a copied item needs to press the real one.
+    /// Lets a menu item carry its entry.
     private final class Pick: NSObject {
-        let path: [Int]
-        let titles: [String]
-        let levels: [[String]]
-        init(path: [Int], titles: [String], levels: [[String]]) {
-            self.path = path
-            self.titles = titles
-            self.levels = levels
-        }
+        let entry: Entry
+        init(_ entry: Entry) { self.entry = entry }
     }
 
     private enum Result {
@@ -77,7 +71,7 @@ enum MenuMirror {
         let element = item.element
         let pid = item.pid
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let screens = screenFrames()
+        let screens = NSScreen.topDownFrames
         let target = CGPoint(x: point.x, y: primaryHeight - point.y)
         let result = await Task.detached(priority: .userInitiated) {
             openOffScreen(element, pid: pid, panelOrigin: target, screens: screens)
@@ -97,15 +91,6 @@ enum MenuMirror {
             log.notice("\(item.displayName, privacy: .public) opened something Perch can't copy")
             // Closed meanwhile: don't fall back to revealing the menu bar.
             return stillWanted() ? .failed : .dismissed
-        }
-    }
-
-    /// Every screen, with a top-left origin like Accessibility.
-    private nonisolated static func screenFrames() -> [CGRect] {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return NSScreen.screens.map { screen in
-            CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY,
-                   width: screen.frame.width, height: screen.frame.height)
         }
     }
 
@@ -176,7 +161,7 @@ enum MenuMirror {
 
     /// Makes sure what opened off screen closes: a menu left open there can't
     /// be seen, and would keep icons from moving.
-    private nonisolated static func closeLeftovers(of element: AXUIElement, pid: pid_t, besides before: Set<Int>, screens: [CGRect], isClosing: Bool = false) {
+    private nonisolated static func closeLeftovers(of element: AXUIElement, pid: pid_t, besides before: Set<CGWindowID>, screens: [CGRect], isClosing: Bool = false) {
         func isOpen() -> Bool { !windowsOffScreen(of: pid, screens: screens).subtracting(before).isEmpty }
         if isClosing { for _ in 0..<16 where isOpen() { usleep(25_000) } }
         guard isOpen() else { return }
@@ -185,17 +170,11 @@ enum MenuMirror {
     }
 
     /// Menus and panels an app has open where no screen shows them.
-    private nonisolated static func windowsOffScreen(of pid: pid_t, screens: [CGRect]) -> Set<Int> {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return Set((list as? [[String: Any]] ?? []).compactMap { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  let layer = window[kCGWindowLayer as String] as? Int, layer > 0, layer < 200,
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), frame.width > 60, frame.height > 40,
-                  !screens.contains(where: { $0.intersects(frame) })
-            else { return nil }
-            return window[kCGWindowNumber as String] as? Int
-        })
+    private nonisolated static func windowsOffScreen(of pid: pid_t, screens: [CGRect]) -> Set<CGWindowID> {
+        Set(WindowInfo.visible().filter { window in
+            window.owner == pid && (1..<200).contains(window.layer) && window.frame.width > 60 && window.frame.height > 40
+                && !screens.contains { $0.intersects(window.frame) }
+        }.map(\.id))
     }
 
     /// The process and the ones that belong with it: a menu bar helper
@@ -209,16 +188,11 @@ enum MenuMirror {
     }
 
     /// The app's windows that are on some screen, leaving out ones too small to be something it opened.
-    private nonisolated static func windowsOnScreen(of family: Set<pid_t>, screens: [CGRect]) -> Set<Int> {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return Set((list as? [[String: Any]] ?? []).compactMap { window in
-            guard let owner = window[kCGWindowOwnerPID as String] as? pid_t, family.contains(owner),
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), frame.width > 60, frame.height > 40,
-                  screens.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) })
-            else { return nil }
-            return window[kCGWindowNumber as String] as? Int
-        })
+    private nonisolated static func windowsOnScreen(of family: Set<pid_t>, screens: [CGRect]) -> Set<CGWindowID> {
+        Set(WindowInfo.visible().filter { window in
+            family.contains(window.owner) && window.frame.width > 60 && window.frame.height > 40
+                && screens.contains { $0.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) }
+        }.map(\.id))
     }
 
     private nonisolated static func read(_ menu: AXUIElement, path: [Int], titles: [String], levels: [[String]]) -> [Entry] {
@@ -277,7 +251,7 @@ enum MenuMirror {
             if entry.children.isEmpty {
                 menuItem.target = handler
                 menuItem.action = #selector(Handler.pick(_:))
-                menuItem.representedObject = Pick(path: entry.path, titles: entry.titles, levels: entry.levels)
+                menuItem.representedObject = Pick(entry)
             } else {
                 let submenu = NSMenu(title: entry.title)
                 add(entry.children, to: submenu, handler: handler)
@@ -296,12 +270,11 @@ enum MenuMirror {
         }
 
         @objc func pick(_ sender: NSMenuItem) {
-            guard let pick = sender.representedObject as? Pick else { return }
+            guard let entry = (sender.representedObject as? Pick)?.entry else { return }
             picked = true
-            let element = item.element, pid = item.pid, screens = MenuMirror.screenFrames()
-            let path = pick.path, titles = pick.titles, levels = pick.levels
+            let element = item.element, pid = item.pid, screens = NSScreen.topDownFrames
             Task.detached(priority: .userInitiated) {
-                MenuMirror.press(path: path, titles: titles, levels: levels, in: element, pid: pid, screens: screens)
+                MenuMirror.press(entry, in: element, pid: pid, screens: screens)
             }
         }
     }
@@ -330,8 +303,8 @@ enum MenuMirror {
         signature.split(separator: "\u{1F}", omittingEmptySubsequences: false).prefix(3).joined(separator: "\u{1F}")
     }
 
-    /// Opens the real menu off screen again and presses the item at `path`.
-    private nonisolated static func press(path: [Int], titles: [String], levels: [[String]], in element: AXUIElement, pid: pid_t, screens: [CGRect]) {
+    /// Opens the real menu off screen again and presses the item `entry` copied.
+    private nonisolated static func press(_ entry: Entry, in element: AXUIElement, pid: pid_t, screens: [CGRect]) {
         AXUIElementSetMessagingTimeout(element, 0.3)
         let before = windowsOffScreen(of: pid, screens: screens)
         ItemOpener.press(element)
@@ -346,17 +319,17 @@ enum MenuMirror {
             return closeLeftovers(of: element, pid: pid, besides: before, screens: screens)
         }
         var current = top
-        for (depth, index) in path.enumerated() {
+        for (depth, index) in entry.path.enumerated() {
             let items = AX.elements(current, kAXChildrenAttribute)
-            let isLast = depth == path.count - 1
+            let isLast = depth == entry.path.count - 1
             // The menu may have changed since it was copied (an app can
             // reorder its submenus, or list disks that come and go). Take the
             // one item with the title and shortcut it had, if that's unique
             // both now and in the copy (if the one you picked is gone, its twin
             // isn't it). With no title, or twins, only if this menu is exactly
             // as copied. Never a guess.
-            let title = depth < titles.count ? titles[depth] : ""
-            let copiedMarked = depth < levels.count ? levels[depth] : []
+            let title = entry.titles[depth]
+            let copiedMarked = entry.levels[depth]
             let copied = copiedMarked.map(unmarked)
             let picked = index < copied.count ? copied[index] : nil
             let nowMarked = items.map(markedSignature)

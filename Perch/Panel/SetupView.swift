@@ -4,12 +4,13 @@ import SwiftUI
 /// Setup: what plays the first time Perch opens. Four steps in order:
 /// welcome, Accessibility, a few choices, and where to go next. Everything
 /// it explains in more depth lives in the Guide.
-struct SetupView: View {
+struct SetupView: PerchPage {
     @ObservedObject var permissions: Permissions
     @ObservedObject var preferences: Preferences
     let onOpenGuide: () -> Void
     let onDone: () -> Void
 
+    static let titleSize: CGFloat = 24
     static let size = CGSize(width: 620, height: 560)
 
     enum Step: Int, CaseIterable {
@@ -65,10 +66,7 @@ struct SetupView: View {
         case .welcome:
             IntroAnimation()
         case .access:
-            Image(systemName: permissions.hasAccessibility ? "checkmark.shield.fill" : "hand.raised.fill")
-                .font(.system(size: 64, weight: .light))
-                .foregroundStyle(permissions.hasAccessibility ? Color.green : Color.accentColor)
-                .contentTransition(.symbolEffect(.replace))
+            accessShield
         case .choices:
             MiniMenuBar(highlightEmpty: false, mark: preferences.barItem, iconStyle: preferences.iconStyle)
                 .animation(.easeInOut(duration: 0.2), value: preferences.barItem)
@@ -91,9 +89,7 @@ struct SetupView: View {
             title("Allow Accessibility access")
             para("Perch uses Accessibility to find your menu bar icons, move them and open hidden ones. It uses this access for nothing else, and it never controls your pointer or keyboard.")
             if permissions.hasAccessibility {
-                Label("Accessibility access granted", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.system(size: 13, weight: .medium))
+                accessGranted
                     .padding(.top, 4)
             } else {
                 VStack(spacing: 6) {
@@ -116,21 +112,11 @@ struct SetupView: View {
                 }
                 GridRow {
                     Text("In the menu bar").foregroundStyle(.secondary)
-                    Picker("", selection: $preferences.barItem) {
-                        ForEach(PerchBarItem.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    segments($preferences.barItem, title: \.title)
                 }
                 GridRow {
                     Text("Arrange opens").foregroundStyle(.secondary)
-                    Picker("", selection: $preferences.arrangeStyle) {
-                        ForEach(ArrangeStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    segments($preferences.arrangeStyle, title: \.title)
                 }
             }
             .font(.system(size: 13))
@@ -164,20 +150,6 @@ struct SetupView: View {
         case .line: "A thin line marks where hidden icons begin. You can change all of this in Settings."
         case .icon: "A small Perch icon you can click. You can change all of this in Settings."
         }
-    }
-
-    private func title(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 24, weight: .semibold))
-            .padding(.bottom, 2)
-    }
-
-    private func para(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(.secondary)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func tip(_ symbol: String, _ text: String) -> some View {
