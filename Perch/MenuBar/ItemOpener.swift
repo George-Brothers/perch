@@ -13,7 +13,7 @@ enum ItemOpener {
     static func open(_ item: MenuBarItem) {
         let element = item.element
         Task {
-            await IconMover.waitForQuietMouse(forRest: false)
+            await IconMover.waitForButtons()
             Task.detached(priority: .userInitiated) { press(element) }
         }
     }

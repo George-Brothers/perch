@@ -38,9 +38,9 @@ struct BarWindow {
 /// Moves any menu bar icon, the way macOS itself does it: a ⌘-drag.
 ///
 /// The press and the release are addressed to the icon's own window, so nothing
-/// under the pointer is clicked. The press happens wherever the pointer already
-/// is. The release has to be at the icon's new spot, so the pointer goes back
-/// to where it was right after, within the same frame.
+/// under the pointer is clicked. The pointer never moves: both are posted right
+/// where it is, and `PointerGuard` gives the release the icon's new spot after
+/// macOS has placed the pointer.
 ///
 /// It works on hidden icons, and on every app's icons alike. macOS saves the
 /// new order itself.
@@ -72,7 +72,10 @@ enum IconMover {
         guard let moving = BarWindow.holding(icon, among: windows),
               let anchor = BarWindow.holding(target, among: windows), moving.id != anchor.id,
               let source = CGEventSource(stateID: .hidSystemState),
-              let pointer = CGEvent(source: nil)?.location else {
+              let pointer = CGEvent(source: nil)?.location,
+              // Both exist before the press: a press must always get its release.
+              let down = event(.leftMouseDown, at: pointer, on: moving, from: source),
+              let up = event(.leftMouseUp, at: pointer, on: anchor, from: source) else {
             log.notice("no window for the icon or its target")
             return false
         }
@@ -82,13 +85,20 @@ enum IconMover {
             source.setLocalEventsFilterDuringSuppressionState(
                 [.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents], state: state)
         }
-        let press = aim == .onBar ? CGPoint(x: anchor.frame.maxX - 1, y: anchor.frame.midY) : pointer
-        // Both exist before the press: a press must always get its release.
-        guard let down = event(.leftMouseDown, at: press, on: moving, from: source),
-              let up = event(.leftMouseUp, at: press, on: anchor, from: source) else { return false }
         down.flags = .maskCommand
+        // A click of yours may just have started: let it finish.
+        var tries = 0
+        while !PointerGuard.shared.begin() {
+            tries += 1
+            guard tries < 50 else {
+                log.error("can't filter mouse events; not moving")
+                return false
+            }
+            usleep(20_000)
+        }
 
-        down.post(tap: .cgSessionEventTap)
+        let press = aim == .onBar ? CGPoint(x: anchor.frame.maxX - 1, y: anchor.frame.midY) : pointer
+        PointerGuard.shared.post(down, landingAt: press)
         // Lifted once its window follows the pointer; usually 25 to 50 ms.
         let deadline = Date().addingTimeInterval(0.25)
         while Date() < deadline, let now = frame(of: moving.id), now.minX == moving.frame.minX { usleep(2000) }
@@ -98,12 +108,15 @@ enum IconMover {
         if aim != .beforeLift, let lifted = frame(of: anchor.id),
            // Lifting shifts neighbors by the icon's width at most; more is a layout still in motion.
            abs(lifted.minX - edge) <= moving.frame.width + 4 { edge = lifted.minX }
-        up.location = CGPoint(x: edge + 2, y: anchor.frame.midY)
-        // The hand may have moved meanwhile.
-        let back = aim == .onBar ? pointer : (CGEvent(source: nil)?.location ?? pointer)
-        up.post(tap: .cgSessionEventTap)
-        CGWarpMouseCursorPosition(back)
-        CGAssociateMouseAndMouseCursorPosition(1)
+        let released = PointerGuard.shared.post(up, landingAt: CGPoint(x: edge + 2, y: anchor.frame.midY))
+        // Until the menu bar has taken the drop in, a click anywhere would still
+        // knock the icon out of the bar. So yours wait a moment longer.
+        let droppedAt = Date()
+        let held = frame(of: moving.id)
+        while Date().timeIntervalSince(droppedAt) < 0.15, frame(of: moving.id) == held { usleep(2000) }
+        usleep(useconds_t(max(0.015, 0.04 - Date().timeIntervalSince(droppedAt)) * 1_000_000))
+        PointerGuard.shared.end()
+        if !released { log.error("the release didn't go through the filter") }
         waitUntilStill()
         return true
     }
@@ -121,6 +134,8 @@ enum IconMover {
         source.localEventsSuppressionInterval = 0
         down.post(tap: .cgSessionEventTap)
         usleep(15_000)
+        // The hand may have moved meanwhile, and the pointer goes where the event is.
+        up.location = CGEvent(source: nil)?.location ?? pointer
         up.post(tap: .cgSessionEventTap)
         return true
     }
@@ -156,19 +171,8 @@ enum IconMover {
         }
     }
 
-    /// Waits for a moment when a move won't get in your way: no mouse button
-    /// down, and the mouse at rest (for up to 5 s, if `forRest`).
-    static func waitForQuietMouse(forRest: Bool) async {
-        let started = Date()
-        while true {
-            let pressed = [CGMouseButton.left, .right, .center].contains {
-                CGEventSource.buttonState(.hidSystemState, button: $0)
-            }
-            let moving = [CGEventType.mouseMoved, .scrollWheel, .leftMouseUp].contains {
-                CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 0.3
-            }
-            if !pressed, !forRest || !moving || Date().timeIntervalSince(started) > 5 { return }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+    /// Waits until no mouse button is down: you're in the middle of something.
+    static func waitForButtons() async {
+        while PointerGuard.isButtonDown { try? await Task.sleep(for: .milliseconds(20)) }
     }
 }

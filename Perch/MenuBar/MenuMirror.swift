@@ -73,7 +73,7 @@ enum MenuMirror {
     /// closed meanwhile, and then the copy shouldn't pop up on its own.
     static func open(_ item: MenuBarItem, at point: NSPoint,
                      stillWanted: () -> Bool = { true }) async -> Outcome {
-        await IconMover.waitForQuietMouse(forRest: false)
+        await IconMover.waitForButtons()
         let element = item.element
         let pid = item.pid
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0

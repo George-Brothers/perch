@@ -311,7 +311,7 @@ final class LayoutEngine: ObservableObject {
             log.debug("\(aim.rawValue, privacy: .public): \(moves.count, privacy: .public) to move, divider at \(Int(self.menuBar.dividerFrame()?.maxX ?? -1), privacy: .public)")
             guard !moves.isEmpty else { break }
             for move in moves {
-                await IconMover.waitForQuietMouse(forRest: !asked)
+                await IconMover.waitForButtons()
                 // You dropped another one, or opened a menu: start over with what's true now.
                 guard queuedRevision == revision, !MenuBarGeometry.isMenuOpen() else {
                     arrangeAgain = true
@@ -416,7 +416,7 @@ final class LayoutEngine: ObservableObject {
         let first = shown.first.map { Post.spot(.icon($0.key)) }
         let before = used + item.barWidth <= (room ?? 0) ? first : nil
         for aim in IconMover.Aim.allCases {
-            await IconMover.waitForQuietMouse(forRest: false)
+            await IconMover.waitForButtons()
             menuBar.barWillChange()
             await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
             if let x = currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }

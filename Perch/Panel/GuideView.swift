@@ -131,7 +131,7 @@ struct GuideView: View {
         case .about:
             title("About Perch")
             para("Perch is a lightweight menu bar manager. It hides the icons you don't need and keeps every one of them a click away, in a small bar under the menu bar.")
-            para("macOS has no way to hide another app's icon, so Perch adds a divider and widens it to push hidden icons off the screen. To move an icon, it drags it for you and puts your pointer right back. Your apps never restart.")
+            para("macOS has no way to hide another app's icon, so Perch adds a divider and widens it to push hidden icons off the screen. To move an icon, it drags it for you without touching your pointer. Your apps never restart.")
             HStack(spacing: 14) {
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .foregroundStyle(.tertiary)
