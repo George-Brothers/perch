@@ -122,6 +122,7 @@ enum MenuMirror {
     /// makes the app fill the menu in as if it opened. Nil if it has none, or only
     /// makes one when clicked.
     private nonisolated static func closedMenu(of element: AXUIElement) -> [Entry]? {
+        AXUIElementSetMessagingTimeout(element, 0.3) // don't wait for an app that's stuck
         guard let menu = menu(of: element) else { return nil }
         let entries = entries(rows(of: menu), path: [], titles: [], levels: [])
         return isReadable(entries) ? entries : nil
@@ -213,7 +214,7 @@ enum MenuMirror {
     /// be seen, and would keep icons from moving.
     private nonisolated static func closeLeftovers(of element: AXUIElement, pid: pid_t, besides before: Set<CGWindowID>, screens: [CGRect], isClosing: Bool = false) {
         func isOpen() -> Bool { !windowsOffScreen(of: pid, screens: screens).subtracting(before).isEmpty }
-        if isClosing { for _ in 0..<16 where isOpen() { usleep(25_000) } }
+        if isClosing { for _ in 0..<80 where isOpen() { usleep(5_000) } }
         guard isOpen() else { return }
         ItemOpener.press(element)
         for _ in 0..<16 where isOpen() { usleep(25_000) }

@@ -105,6 +105,8 @@ final class MenuBarController: NSObject, ObservableObject {
     private var appObserver: NSObjectProtocol?
     /// Closes Perch's bar and Arrange.
     var closePanels: (() -> Void)?
+    /// When an app last opened a menu and when it closed, in event time.
+    private var menuTracking: (began: TimeInterval, ended: TimeInterval) = (0, 0)
     private var dividerMoveObserver: NSObjectProtocol?
     /// The divider's right edge when last seen, in screen points.
     private var dividerRightEdge: CGFloat?
@@ -389,6 +391,14 @@ final class MenuBarController: NSObject, ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MenuBarGeometry.learnMenus(of: app.processIdentifier) }
             }
         }
+        for (name, isStart) in [("beginMenuTrackingNotification", true), ("endMenuTrackingNotification", false)] {
+            DistributedNotificationCenter.default().publisher(for: .init("com.apple.HIToolbox." + name))
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if isStart { self?.menuTracking = (now, .infinity) } else { self?.menuTracking.ended = now }
+                }.store(in: &cancellables)
+        }
         barClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 guard !IconMover.isOwn(event) else { return }
@@ -401,7 +411,7 @@ final class MenuBarController: NSObject, ObservableObject {
         // Single clicks only, and not ⌘-drags.
         guard event.clickCount == 1, !event.modifierFlags.contains(.command),
               // First: the click may be closing a menu.
-              !MenuBarGeometry.isMenuOpen(),
+              !MenuBarGeometry.isMenuOpen(), !closedMenu(event),
               MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
         clicked(event)
         // The app's menus may have changed since. If the click opened one after all, that wins.
@@ -409,6 +419,15 @@ final class MenuBarController: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             if MenuBarGeometry.isMenuOpen() { self?.closePanels?() }
         }
+    }
+
+    /// Whether this click closed an app's menu. Finder's is off the screen
+    /// before Perch hears of the click.
+    private func closedMenu(_ event: NSEvent) -> Bool {
+        guard menuTracking.began < event.timestamp, menuTracking.ended >= event.timestamp else { return false }
+        // An app that quit with its menu open never says it closed. Don't wait for it twice.
+        if menuTracking.ended == .infinity { menuTracking.ended = event.timestamp }
+        return true
     }
 
     /// Opens or closes Perch's bar. If the menu bar is showing everything
