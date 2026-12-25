@@ -100,11 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         arrangePanel.onOpen = {
-            engine.hold(true, for: .arrange)
             Task { await images.refresh?() }
         }
-        // Moves that need the bar to reset happen together once Arrange closes.
-        arrangePanel.onClose = { engine.hold(false, for: .arrange) }
+        arrangePanel.onClose = { engine.clearNotice() }
         // Perch's icon stays in the bar until it can tell empty menu bar space
         // from an icon, which needs Accessibility.
         permissions.$hasAccessibility
@@ -328,29 +326,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// doesn't also show Settings.
     private var openedFromSpotlight: Date?
 
-    /// A move that's under way finishes before Perch quits (25 s unlocked, two minutes at most): its
-    /// new spots are already saved, and quitting midway would leave them for
-    /// the next restart to apply unchecked. Closing Arrange lets held moves go.
+    /// Moves under way (a second at most) finish before Perch quits.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard engine != nil, !isQuitting else { return .terminateNow }
-        arrangePanel.close()
-        // Without Accessibility, held moves can't run; don't wait on them.
-        let canFinish = engine.isArranging || (engine.hasQueuedMoves && Permissions.shared.hasAccessibility)
-        guard canFinish else { return .terminateNow }
-        // Logging out, restarting or shutting down: don't hold that up. The
-        // saved spots apply when Control Center starts again.
-        let reason = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: kAEQuitReason)
-        guard reason == nil else { return .terminateNow }
+        guard engine != nil, !isQuitting, engine.isArranging else { return .terminateNow }
         isQuitting = true
         Task { @MainActor in
-            // Time spent locked doesn't count (the move is waiting for the
-            // unlock), but give up after two minutes regardless.
-            var waited = 0
             let started = Date()
-            while waited < 125, Date().timeIntervalSince(started) < 120,
-                  engine.isArranging || (engine.hasQueuedMoves && Permissions.shared.hasAccessibility) {
-                try? await Task.sleep(for: .milliseconds(200))
-                if !AppRestarter.screenIsLocked { waited += 1 }
+            while engine.isArranging, Date().timeIntervalSince(started) < 3 {
+                try? await Task.sleep(for: .milliseconds(50))
             }
             sender.reply(toApplicationShouldTerminate: true)
         }

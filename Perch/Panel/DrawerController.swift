@@ -151,8 +151,10 @@ final class DrawerController {
         removeMonitors()
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] _ in
+        ) { [weak self] event in
             MainActor.assumeIsolated {
+                // Perch's own moves post a click too.
+                guard !IconMover.isOwn(event) else { return }
                 // Empty menu bar space toggles the panel itself (see MenuBarController).
                 guard let self, !MenuBarGeometry.isEmptyMenuBarSpace(NSEvent.mouseLocation), !self.engine.isArranging else { return }
                 self.close()
@@ -239,7 +241,11 @@ struct DrawerView: View {
         Divider()
         if engine.isWaitingForRoom(item) {
             // Already set to show; it's here because the menu bar is full.
-            Text("No room in the menu bar")
+            Text("Hidden until there's room")
+            Button("Show Anyway") {
+                onClose()
+                engine.place(item, .before(.divider, shown: true))
+            }
         } else {
             Button("Show in Menu Bar") {
                 onClose()

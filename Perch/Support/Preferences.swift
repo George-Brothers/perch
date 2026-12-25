@@ -93,6 +93,7 @@ final class Preferences: ObservableObject {
         static let drawerEnabled = "drawerEnabled"
         static let hiddenOrder = "hiddenOrder"
         static let arrangeStyle = "arrangeStyle"
+        static let movesDirectly = "movesIconsDirectly"
     }
 
     private let defaults: UserDefaults
@@ -136,9 +137,22 @@ final class Preferences: ObservableObject {
         iconStyle = PerchIconStyle(rawValue: defaults.string(forKey: Key.iconStyle) ?? "") ?? .bird
         barItem = PerchBarItem(rawValue: defaults.string(forKey: Key.barItem) ?? "") ?? .none
         let stored = defaults.dictionary(forKey: Key.priorities) as? [String: String] ?? [:]
-        priorities = stored.compactMapValues(IconPriority.init(stored:)).filter { $0.value == .hidden }
+        var hidden = stored.compactMapValues(IconPriority.init(stored:)).filter { $0.value == .hidden }
+        var order = defaults.stringArray(forKey: Key.hiddenOrder) ?? []
+        if !defaults.bool(forKey: Key.movesDirectly) {
+            // From before Perch could move every icon. Keys could have an
+            // app's status in them, and icons it couldn't move sat in Hidden
+            // without being marked: keep those where you're used to them.
+            hidden = Dictionary((Array(hidden.keys) + order).map { (MenuBarItem.stable($0), .hidden) }) { a, _ in a }
+            var seen = Set<String>()
+            order = order.map(MenuBarItem.stable).filter { seen.insert($0).inserted }
+            defaults.set(hidden.mapValues(\.rawValue), forKey: Key.priorities)
+            defaults.set(order, forKey: Key.hiddenOrder)
+            defaults.set(true, forKey: Key.movesDirectly)
+        }
+        priorities = hidden
         drawerEnabled = defaults.bool(forKey: Key.drawerEnabled)
-        hiddenOrder = defaults.stringArray(forKey: Key.hiddenOrder) ?? []
+        hiddenOrder = order
         arrangeStyle = ArrangeStyle(rawValue: defaults.string(forKey: Key.arrangeStyle) ?? "") ?? .below
     }
 

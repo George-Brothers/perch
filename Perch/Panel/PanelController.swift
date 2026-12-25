@@ -149,8 +149,10 @@ final class PanelController {
         // Clicks on the bird itself come to Perch directly and toggle it instead.
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] _ in
+        ) { [weak self] event in
             MainActor.assumeIsolated {
+                // Perch's own moves post a click too.
+                guard !IconMover.isOwn(event) else { return }
                 // Not while icons are moving. Empty menu bar space toggles the panel itself (see MenuBarController).
                 guard let self, !MenuBarGeometry.isEmptyMenuBarSpace(NSEvent.mouseLocation), !self.model.isArranging else { return }
                 self.close()

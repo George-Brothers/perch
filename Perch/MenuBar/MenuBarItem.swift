@@ -22,9 +22,19 @@ struct MenuBarItem: Identifiable {
     let label: String?
     /// Position and size in screen coordinates (top-left origin).
     let frame: CGRect
-    /// Whether macOS actually has a window for this item in the menu bar.
-    let isInMenuBar: Bool
+    /// The window holding it in the menu bar: the icon plus the space macOS
+    /// leaves around it. Nil if macOS isn't drawing it.
+    let window: CGRect?
+    var isInMenuBar: Bool { window != nil }
+    /// How much of the bar it takes up.
+    var barWidth: CGFloat { window?.width ?? frame.width }
+    var barMinX: CGFloat { window?.minX ?? frame.minX }
     var section: Section = .shown
+
+    /// An identifier (or saved key) without the status some apps add on later lines.
+    static func stable(_ identifier: String) -> String {
+        identifier.split(whereSeparator: \.isNewline).first.map(String.init) ?? identifier
+    }
 
     /// Stable name for saving this icon's priority across launches.
     var key: String { id }
