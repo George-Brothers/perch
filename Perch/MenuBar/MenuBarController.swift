@@ -439,8 +439,9 @@ final class MenuBarController: NSObject, ObservableObject {
     private func barClicked(_ event: NSEvent) {
         // Single clicks only, and not ⌘-drags.
         guard event.clickCount == 1, !event.modifierFlags.contains(.command),
-              MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow),
-              !MenuBarGeometry.isMenuOpen() else { return }
+              // First: the click may be closing a menu.
+              !MenuBarGeometry.isMenuOpen(),
+              MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
         if Self.wantsArrange(event) {
             openArrange?()
         } else {

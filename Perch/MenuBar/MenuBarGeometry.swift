@@ -29,7 +29,7 @@ enum MenuBarGeometry {
 
     /// Whether a point (screen coordinates, bottom-left origin) is empty menu
     /// bar space: in the bar, but not on an app menu or any icon. Asks
-    /// Accessibility what's under the point; without it, the answer is no.
+    /// Accessibility what's under the point; without permission, the answer is no.
     /// Only the bar of the app that owns the menu bar counts, so the small gaps between icons don't.
     @MainActor static func isEmptyMenuBarSpace(_ point: NSPoint) -> Bool {
         guard isInMenuBar(point), AXIsProcessTrusted(),
@@ -42,9 +42,16 @@ enum MenuBarGeometry {
         // Runs on every click; a busy app must not hold it up.
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.1)
+        defer { AXUIElementSetMessagingTimeout(systemWide, 0) } // it's for all of Perch
         let error = AXUIElementCopyElementAtPosition(
             systemWide, Float(point.x), Float(primaryHeight - point.y), &element
         )
+        // T3 Code, for one, doesn't answer for over a second after a click up here.
+        // Its menus open within 0.1 s, so nothing there by now means empty space.
+        if error == .cannotComplete {
+            let spot = CGPoint(x: point.x, y: primaryHeight - point.y)
+            return !isMenuOpen() && !BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
+        }
         guard error == .success, let element else { return false }
         var role: CFTypeRef?
         var pid: pid_t = 0
