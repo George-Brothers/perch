@@ -47,10 +47,14 @@ enum MenuBarGeometry {
             systemWide, Float(point.x), Float(primaryHeight - point.y), &element
         )
         // T3 Code, for one, doesn't answer for over a second after a click up here.
-        // Its menus open within 0.1 s, so nothing there by now means empty space.
+        // Its menus open within 0.1 s, so nothing there by now means empty space,
+        // unless it was still busy with the click before this one.
         if error == .cannotComplete {
+            defer { learnMenus(of: front) }
             let spot = CGPoint(x: point.x, y: primaryHeight - point.y)
-            return !isMenuOpen() && !BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
+            let left = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }?.frame.minX ?? 0
+            return spot.x - left >= menuWidths[front] ?? 0 && !isMenuOpen()
+                && !BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
         }
         guard error == .success, let element else { return false }
         var role: CFTypeRef?
@@ -58,6 +62,17 @@ enum MenuBarGeometry {
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
         AXUIElementGetPid(element, &pid)
         return role as? String == kAXMenuBarRole as String && pid == front
+    }
+
+    /// How far the menus of apps that didn't answer reach into the menu bar.
+    @MainActor private static var menuWidths: [pid_t: CGFloat] = [:]
+
+    @MainActor private static func learnMenus(of app: pid_t) {
+        Task.detached {
+            guard let bar = AX.element(AXUIElementCreateApplication(app), kAXMenuBarAttribute), let left = AX.frame(of: bar)?.minX,
+                  let right = AX.elements(bar, kAXChildrenAttribute).compactMap(AX.frame).map(\.maxX).max() else { return }
+            await MainActor.run { menuWidths[app] = right - left }
+        }
     }
 
     /// Owners whose always-present windows hang from the top of the screen
