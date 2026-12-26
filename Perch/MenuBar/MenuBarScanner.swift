@@ -15,7 +15,8 @@ enum MenuBarScanner {
     }
 
     /// Call on the main thread. The Accessibility work runs on background threads.
-    static func scan() async -> [MenuBarItem] {
+    /// An app that doesn't answer in time still has the icons in `known`.
+    static func scan(known: [MenuBarItem]) async -> [MenuBarItem] {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let apps = NSWorkspace.shared.runningApplications
             .filter { $0.processIdentifier != ownPID }
@@ -28,7 +29,7 @@ enum MenuBarScanner {
             let lock = NSLock()
             var found: [MenuBarItem] = []
             DispatchQueue.concurrentPerform(iterations: apps.count) { index in
-                let items = items(for: apps[index], barWindows: barWindows)
+                let items = items(for: apps[index], barWindows: barWindows) ?? known.filter { $0.pid == apps[index].pid }
                 guard !items.isEmpty else { return }
                 lock.lock()
                 found.append(contentsOf: items)
@@ -47,12 +48,13 @@ enum MenuBarScanner {
         }.value
     }
 
-    private static func items(for app: AppInfo, barWindows: [WindowInfo]) -> [MenuBarItem] {
+    /// Nil if the app doesn't answer.
+    private static func items(for app: AppInfo, barWindows: [WindowInfo]) -> [MenuBarItem]? {
         let appElement = AXUIElementCreateApplication(app.pid)
         // A hung app must not stall the scan.
         AXUIElementSetMessagingTimeout(appElement, 0.25)
 
-        guard let extras = AX.element(appElement, "AXExtrasMenuBar") else { return [] }
+        guard let extras = AX.element(appElement, "AXExtrasMenuBar") else { return isStuck(appElement) ? nil : [] }
         let children = AX.elements(extras, kAXChildrenAttribute)
 
         var result: [MenuBarItem] = []
@@ -61,13 +63,16 @@ enum MenuBarScanner {
             AXUIElementSetMessagingTimeout(child, 0.25)
             // No answer in time isn't "no name": the icon would get another one's settings.
             var name: CFTypeRef?
-            if AXUIElementCopyAttributeValue(child, kAXIdentifierAttribute as CFString, &name) == .cannotComplete { continue }
+            if AXUIElementCopyAttributeValue(child, kAXIdentifierAttribute as CFString, &name) == .cannotComplete { return nil }
             // Some apps put their status in it ("OneDrive — Personal\nBacked up
             // and synced"), which would make it a new icon every time that
             // changes. The first line is the name.
             let identifier = (name as? String).flatMap { $0.isEmpty ? nil : MenuBarItem.stable($0) }
 
-            guard let frame = AX.frame(of: child), frame.width > 0, frame.height > 0 else { continue }
+            guard let frame = AX.frame(of: child), frame.width > 0, frame.height > 0 else {
+                if isStuck(child) { return nil }
+                continue
+            }
             let label = AX.string(child, kAXDescriptionAttribute) ?? AX.string(child, kAXTitleAttribute)
             // Two items can share an identifier (two Live Activities from one app).
             var id = "\(app.bundleID ?? String(app.pid))#\(identifier ?? String(index))"
@@ -88,6 +93,10 @@ enum MenuBarScanner {
         return result
     }
 
+    private static func isStuck(_ element: AXUIElement) -> Bool {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .cannotComplete
+    }
 }
 
 /// Typed Accessibility reads. Core Foundation casts never fail at runtime,

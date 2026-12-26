@@ -103,6 +103,8 @@ final class MenuBarController: NSObject, ObservableObject {
     private var placementAttempts = 0
     private var barClickMonitor: Any?
     private var appObserver: NSObjectProtocol?
+    /// You pressed ⌘ and the mouse in the menu bar: moving an icon, most likely.
+    var onDrag: (() -> Void)?
     /// Closes Perch's bar and Arrange.
     var closePanels: (() -> Void)?
     /// When an app last opened a menu and when it closed, in event time.
@@ -405,6 +407,7 @@ final class MenuBarController: NSObject, ObservableObject {
     }
 
     private func barClicked(_ event: NSEvent) {
+        if event.modifierFlags.contains(.command), MenuBarGeometry.isInMenuBar(event.locationInWindow) { onDrag?() }
         // Not ⌘-drags. And the click may be closing a menu.
         guard !event.modifierFlags.contains(.command), !closedMenu(event),
               MenuBarGeometry.isInMenuBar(event.locationInWindow), !MenuBarGeometry.isMenuOpen() else { return }
