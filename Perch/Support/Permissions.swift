@@ -72,7 +72,7 @@ final class Permissions: ObservableObject {
     /// macOS applies a new Screen Recording grant only after the app restarts.
     func relaunch() {
         // A second click while a move finishes: just quit, don't start a second copy.
-        guard !isRelaunching else { NSApp.terminate(nil); return }
+        guard !isRelaunching else { return quit() }
         isRelaunching = true
         let path = Bundle.main.bundlePath
         let task = Process()
@@ -81,6 +81,12 @@ final class Permissions: ObservableObject {
         let pid = ProcessInfo.processInfo.processIdentifier
         task.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n \"$0\"", path, String(pid)]
         try? task.run()
-        NSApp.terminate(nil)
+        quit()
+    }
+
+    /// From the run loop itself: called inside a task, quitting would wait for
+    /// a move that can't finish until the task does.
+    private func quit() {
+        RunLoop.main.perform { NSApp.terminate(nil) }
     }
 }

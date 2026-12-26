@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let items = await engine.rescan()
             // The drawer may have been turned off during the scan.
             guard preferences.drawerEnabled, !MenuBarGeometry.isMenuOpen() else { return }
-            await images.capture(items.filter { $0.section != .notShowing && images.needsCapture($0) })
+            await images.capture(items.filter { $0.section != .notShowing && images.needsCapture($0) }) { !engine.isArranging }
         }
         menuBar.beforeFirstHide = captureVisible
         menuBar.$visibility
@@ -87,8 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .filter(\.isRevealed)
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { _ in
-                // Not while an icon opened from the drawer or search is showing its menu.
-                guard menuBar.visibility.isRevealed, !menuBar.isTemporaryReveal, !engine.isArranging else { return }
+                guard menuBar.visibility.isRevealed, !engine.isArranging else { return }
                 Task { await captureVisible() }
             }
             .store(in: &cancellables)
@@ -100,11 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         arrangePanel.onOpen = {
-            engine.hold(true, for: .arrange)
             Task { await images.refresh?() }
         }
-        // Moves that need the bar to reset happen together once Arrange closes.
-        arrangePanel.onClose = { engine.hold(false, for: .arrange) }
+        arrangePanel.onClose = { engine.clearNotice() }
         // Perch's icon stays in the bar until it can tell empty menu bar space
         // from an icon, which needs Accessibility.
         permissions.$hasAccessibility
@@ -273,14 +270,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opens an icon's menu. A hidden icon opens right where you are (under
     /// Perch's bar, or under the menu bar), without coming into the menu bar.
-    /// Only if that fails does it come out just until its menu closes.
+    /// Only if that fails does that one icon come out, until its menu closes.
     private func open(_ item: MenuBarItem, at point: NSPoint? = nil) async {
         guard item.section == .hidden else {
             ItemOpener.open(item)
             return
         }
         if await MenuMirror.open(item, at: point ?? defaultMenuPoint()) != .failed { return }
-        menuBar.openTemporarily(item)
+        await ItemOpener.openInBar(item, engine: engine)
     }
 
     /// Opens an icon clicked in Perch's bar. True when Perch's bar should
@@ -291,11 +288,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let opening = drawer.generation
         let stillWanted = { [weak self] in self?.drawer.isOpen == true && self?.drawer.generation == opening }
         switch await MenuMirror.open(item, at: point, stillWanted: stillWanted) {
-        case .picked: return true
-        case .dismissed, .panel: return false
+        case .picked, .window: return true
+        case .dismissed, .panel, .clicked: return false
         case .failed:
             guard stillWanted() else { return false }
-            menuBar.openTemporarily(item)
+            Task { await ItemOpener.openInBar(item, engine: engine) }
             return true
         }
     }
@@ -322,35 +319,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    private var isQuitting = false
-
     /// When Spotlight last opened an icon, so the reopen that comes with it
     /// doesn't also show Settings.
     private var openedFromSpotlight: Date?
 
-    /// A move that's under way finishes before Perch quits (25 s unlocked, two minutes at most): its
-    /// new spots are already saved, and quitting midway would leave them for
-    /// the next restart to apply unchecked. Closing Arrange lets held moves go.
+    /// A move under way finishes before Perch quits: an icon must not be left in the air.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard engine != nil, !isQuitting else { return .terminateNow }
-        arrangePanel.close()
-        // Without Accessibility, held moves can't run; don't wait on them.
-        let canFinish = engine.isArranging || (engine.hasQueuedMoves && Permissions.shared.hasAccessibility)
-        guard canFinish else { return .terminateNow }
-        // Logging out, restarting or shutting down: don't hold that up. The
-        // saved spots apply when Control Center starts again.
-        let reason = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: kAEQuitReason)
-        guard reason == nil else { return .terminateNow }
-        isQuitting = true
+        guard engine != nil, engine.isArranging else { return .terminateNow }
+        // Asked twice: the first time answers for both.
+        guard !engine.isStopping else { return .terminateLater }
+        engine.isStopping = true
         Task { @MainActor in
-            // Time spent locked doesn't count (the move is waiting for the
-            // unlock), but give up after two minutes regardless.
-            var waited = 0
             let started = Date()
-            while waited < 125, Date().timeIntervalSince(started) < 120,
-                  engine.isArranging || (engine.hasQueuedMoves && Permissions.shared.hasAccessibility) {
-                try? await Task.sleep(for: .milliseconds(200))
-                if !AppRestarter.screenIsLocked { waited += 1 }
+            while engine.isArranging, Date().timeIntervalSince(started) < 5 {
+                try? await Task.sleep(for: .milliseconds(50))
             }
             sender.reply(toApplicationShouldTerminate: true)
         }

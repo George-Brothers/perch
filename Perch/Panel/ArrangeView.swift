@@ -118,7 +118,8 @@ struct ArrangeBar: View {
     private func zone(_ row: Row) -> some View {
         let slots = rows[row] ?? []
         let targeted = drag != nil && drag?.slot != .split && targetRow == row && drag?.from != row
-        return HStack(spacing: engine.iconGap) {
+        // Each icon is as wide as its place in the bar, space around it included.
+        return HStack(spacing: 0) {
             if row == .bar {
                 ForEach(pinned) { item in pinnedView(item) }
             }
@@ -195,8 +196,8 @@ struct ArrangeBar: View {
         case .icon(let key):
             if let item = item(key) {
                 BarIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                        width: item.frame.width, maxHeight: height,
-                        waiting: engine.isArranging ? nil : waitingNote(for: item, in: row),
+                        width: item.barWidth, maxHeight: height,
+                        note: waitingNote(for: item, in: row),
                         clickable: onOpenItem != nil && !engine.isArranging)
                     .opacity(drag?.slot == slot ? 0 : (row == .hidden ? 0.5 : 1))
                     .onTapGesture { if !engine.isArranging { onOpenItem?(item) } }
@@ -209,7 +210,7 @@ struct ArrangeBar: View {
     /// end of the menu bar itself, so they're shown there and can't be dragged.
     private func pinnedView(_ item: MenuBarItem) -> some View {
         BarIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                width: item.frame.width, maxHeight: height, waiting: nil, clickable: false,
+                width: item.barWidth, maxHeight: height, clickable: false,
                 tooltip: item.isLiveActivity
                     ? "\(item.displayName) Live Activity. macOS always puts these at the left end of the menu bar, so Perch makes room for them. It goes away when the app ends it."
                     : "\(item.displayName). macOS places this one itself.")
@@ -237,7 +238,7 @@ struct ArrangeBar: View {
                 case .icon(let key):
                     if let item = item(key) {
                         BarIcon(item: item, image: images.image(for: item), invert: !images.isLight(item),
-                                width: nil, maxHeight: height, waiting: nil, clickable: false)
+                                width: nil, maxHeight: height, clickable: false)
                     }
                 case .split:
                     EmptyView()
@@ -270,15 +271,11 @@ struct ArrangeBar: View {
                 drag?.location = value.location
             }
             .onEnded { value in
-                // Let go well away from the strip: you changed your mind.
-                // A scrolled strip is wider than what's showing, so also check the window.
-                let p = value.location
-                let mouse = NSEvent.mouseLocation
-                let inWindow = NSApp.windows.contains {
-                    $0 is PerchPanel && $0.isVisible && $0.frame.insetBy(dx: -40, dy: -height).contains(mouse)
-                }
-                guard inWindow, p.y > -height, p.y < height * 2, p.x > -40, p.x < stripWidth + 40 else {
-                    arrangeLog.debug("dropped outside Arrange; nothing moves")
+                // Let go well above or below the strip: you changed your mind.
+                // Anything near it counts, the menu bar itself included, and
+                // past either end is that end.
+                guard value.location.y > -90, value.location.y < height + 90 else {
+                    arrangeLog.debug("dropped away from Arrange; nothing moves")
                     return
                 }
                 commit()
@@ -296,8 +293,7 @@ struct ArrangeBar: View {
         return drag.location.x < bar.minX - 7 ? .hidden : .bar
     }
 
-    /// What each side shows: the live layout (which already includes any move
-    /// you dropped), or the layout you're dragging into.
+    /// What each side shows: the live layout, or the one you're dragging into.
     private var rows: [Row: [Slot]] {
         guard let drag else { return liveRows }
         if drag.slot == .split { return splitRows(drag) }
@@ -325,42 +321,31 @@ struct ArrangeBar: View {
         return [.hidden: Array(icons.prefix(count)), .bar: newBar]
     }
 
+    /// The bar side is what's really in the menu bar, or will be in a moment
+    /// if you just moved something. Everything else is Hidden, including
+    /// icons there's no room for, which wait nearest the line.
     private var liveRows: [Row: [Slot]] {
         let byX = icons.sorted { $0.frame.minX < $1.frame.minX }
-        // Moves waiting for Arrange to close: show the order you set.
+        var bar: [Slot]
         if let queued = engine.queuedBar {
             let present = Set(byX.map(\.key))
-            var bar = queued.compactMap { spot -> Slot? in
+            bar = queued.compactMap { spot in
                 switch spot {
-                case .icon(let key): return present.contains(key) ? .icon(key) : nil
-                case .perch: return engine.perchMinX == nil ? nil : .perch
+                case .icon(let key): present.contains(key) ? .icon(key) : nil
+                case .perch: engine.perchMinX == nil ? nil : .perch
                 }
             }
-            // Icons that appeared since stay where they are until you move one.
-            func minX(_ slot: Slot) -> CGFloat? {
-                switch slot {
-                case .icon(let key): return byX.first { $0.key == key }?.frame.minX
-                case .perch: return engine.perchMinX
-                case .split: return nil
-                }
+        } else {
+            let shown = byX.filter { $0.section == .shown }
+            bar = shown.map { .icon($0.key) }
+            if let perchX = engine.perchMinX {
+                bar.insert(.perch, at: shown.firstIndex { $0.frame.minX > perchX } ?? bar.count)
             }
-            for item in byX where !engine.queuedFrom.contains(item.key)
-                && preferences.priority(for: item.key) == .shown {
-                let index = bar.firstIndex { (minX($0) ?? -.infinity) > item.frame.minX } ?? bar.count
-                bar.insert(.icon(item.key), at: index)
-            }
-            let hidden = engine.inHiddenOrder(byX.filter { !bar.contains(.icon($0.key)) })
-                .map { Slot.icon($0.key) }
-            return [.bar: bar, .hidden: hidden]
         }
-        let shown = byX.filter { preferences.priority(for: $0.key) == .shown }
-        var bar = shown.map { Slot.icon($0.key) }
-        if let perchX = engine.perchMinX {
-            bar.insert(.perch, at: shown.firstIndex { $0.frame.minX > perchX } ?? bar.count)
-        }
-        let hidden = engine.inHiddenOrder(byX.filter { preferences.priority(for: $0.key) == .hidden })
-            .map { Slot.icon($0.key) }
-        return [.bar: bar, .hidden: hidden]
+        let rest = byX.filter { !bar.contains(.icon($0.key)) }
+        let waiting = rest.filter { preferences.priority(for: $0.key) == .shown }
+        let hidden = engine.inHiddenOrder(rest.filter { preferences.priority(for: $0.key) == .hidden })
+        return [.bar: bar, .hidden: (hidden + waiting).map { .icon($0.key) }]
     }
 
     private func commit() {
@@ -445,10 +430,9 @@ struct ArrangeBar: View {
             .sorted { $0.frame.minX < $1.frame.minX }
     }
 
-    /// Why an icon is drawn faded: it isn't where its side says yet.
+    /// Why an icon you didn't hide is in Hidden.
     private func waitingNote(for item: MenuBarItem, in row: Row) -> String? {
-        if engine.hasQueuedMoves { return nil }
-        return row == .bar && engine.isWaitingForRoom(item) ? "no room right now" : nil
+        row == .hidden && engine.isWaitingForRoom(item) ? "back in the menu bar when there's room" : nil
     }
 
     private func item(_ key: String) -> MenuBarItem? {
@@ -460,9 +444,7 @@ struct ArrangeBar: View {
 enum ArrangeNotes {
     @MainActor
     static func text(_ engine: LayoutEngine) -> String? {
-        if let notice = engine.notice { return notice }
-        if engine.waitsForClose { return "The menu bar updates when you close Arrange." }
-        return nil
+        engine.notice
     }
 }
 
@@ -517,8 +499,8 @@ private struct BarIcon: View {
     let width: CGFloat?
     /// Pictures are drawn at their real size, up to the strip's height.
     let maxHeight: CGFloat
-    /// Why it's drawn faded: it's on the menu bar side but there's no room for it.
-    let waiting: String?
+    /// Something to add to its name in the tooltip.
+    var note: String?
     let clickable: Bool
     var tooltip: String?
     @State private var hovering = false
@@ -541,14 +523,13 @@ private struct BarIcon: View {
             }
         }
         .frame(width: width.flatMap { $0 > 4 ? $0 : nil })
-        .opacity(waiting == nil ? 1 : 0.4)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Color.primary.opacity(hovering && clickable ? 0.12 : 0))
         )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help(tooltip ?? waiting.map { "\(item.displayName): \($0)" } ?? item.displayName)
+        .help(tooltip ?? note.map { "\(item.displayName): \($0)" } ?? item.displayName)
         .accessibilityLabel(item.displayName)
     }
 }

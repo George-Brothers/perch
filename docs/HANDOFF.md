@@ -1,4 +1,4 @@
-# Perch handoff (2026-11-18)
+# Perch handoff (2026-12-25)
 
 ## Goal
 "What macOS should be": a small, crisp menu bar manager that improves the bar without taking from it. Light (idle ~0% CPU, ~15 MB), event-driven, no surprise permissions. Spec: docs/FEATURES.md. MIT, github.com/George-Brothers/perch.
@@ -52,6 +52,7 @@
 46. `perch-unplaced-icons`: an icon with no saved spot at all (Now Playing) that appears among the hidden ones stays out of the shown order (`shownOrder`), so it no longer makes every plan fail.
 47. `perch-position-spacing`: plans keep saved spots at least `minimumGap` apart (four 32-bit float steps), moving an icon that would stay when needed. If the divider has to go between two spots already too close, `respace` saves the bar's current order again, spread out, without changing priorities (one Control Center restart, only if it separates the pair, at most every 10 minutes per pair; a respace held for Arrange is dropped if the pair isn't crowded anymore). Only a respace spreads two icons that stay side by side; other plans spread only around icons that move. #46 also leaves a stay-put icon's priority alone (`staysPut`).
 48. `perch-guess-learning`: when the divider or Perch's item lands on the wrong side of an icon whose spot Perch had to guess, `learnedBounds` records which side the real spot is on; later guesses stay inside those bounds, and the pass tries again at once.
+49. `perch-direct-moves`: replaces the saved-position engine (19, 22 to 24, 26 to 28, 30, 31, 34, 45 to 48 describe code that's gone). `IconMover` sends a ⌘-drag addressed to the icon's window; `BarOrder` plans the fewest moves; `LayoutEngine.arrange()` keeps one goal per pass, rescans, and retries with another aim (3 rounds). No Control Center restart except for icon spacing. The divider is never dragged (too wide, it overshoots): icons cross it. Icon keys use the first line of a label only, since OneDrive's changes with its status (one-time migration `movesIconsDirectly`). Hidden icons get one real click (`IconMover.click`), then `MenuMirror` copies the menu, moves the panel, or brings the icon out (`LayoutEngine.bringOut`/`putBack`). A drop made while the bar is out of view (it can hide automatically) waits for it. Moves you didn't ask for wait for a 0.7 s pause in typing and clicking (a press in the menu bar closes other apps' pop-ups), and no pass runs while the bar is out of view (full screen), the screen is locked, or Perch is quitting. Checked on an unlocked screen on 2026-12-25 (see the facts on room and order below). Not tested yet: an external display, a full-screen Space, a bar that hides automatically, sleep and wake, a reboot.
 
 ## macOS 26 facts
 - Reading or writing another app's sandbox container (~/Library/Containers/<id>) triggers the "access data from other apps" prompt (kTCCServiceSystemPolicyAppData) and the call blocks until it's answered. Perch tells sandboxed apps by their code signature, never by touching the container.
@@ -59,14 +60,32 @@
 - Preferred position defaults: smaller = further right. Seeded Perch 100, divider 101.
 - Frames are empty right after creating a status item; valid ~0.5 s later.
 - Items behind the notch aren't drawn and can't be dragged. The drawer is the fix.
-- AXPress opens Shottr and Wispr Flow's menus even when it reports an error. No synthetic clicks anywhere.
+- AXPress opens Shottr and Wispr Flow's menus even when it reports an error.
 - Icon order is `NSStatusItem Preferred Position <name>` in each app's defaults (sandboxed apps: their container plist). Roughly the distance from the right edge; the whole bar sorts by it. Apps read it at launch, but on macOS 26 Control Center draws every status item and re-reads all saved positions when it restarts (SIGTERM; launchd brings it back in ~1 s). Tested 2026-11-18 with ActivityWatch, Google Drive and Shottr: they moved, their pids didn't change. Perch never restarts other apps (some show nag windows on launch). Control Center's items are in com.apple.controlcenter; it relaunches itself after SIGTERM.
-- ⌘-drag events posted to a pid (cursor untouched) don't move icons. Only a real pointer drag does, so Perch doesn't drag at all.
+- ⌘-drag events posted with `postToPid` don't move icons. Posted to `.cgSessionEventTap` with the icon's window number (fields 0x33, 91, 92) and Control Center's pid, they do: hidden, sandboxed and Apple's icons too. The icon lifts 9 to 25 ms after the press. Everything left of the drop slides left by the icon's width, so the right spot to release depends on where macOS has the others at that moment: `IconMover.Aim` tries half an icon left of the target first (27 of 30 drops), then two other spots. Released before it lifts, it doesn't move.
+- A lifted icon's window jumps to the pointer, wherever the press was posted. Release the moment it lifts and it's there for a few milliseconds (median 1.4). An icon that was drawn in the bar still shows at the pointer for one frame in about 1 move in 6; a hidden one never does. A posted drag event would move it elsewhere, but takes the pointer along.
+- The pointer goes wherever a posted event says, before event taps run. So `PointerGuard` posts the press and the release at the pointer, and an active session tap changes their location: the pointer never moves. Posting at the spot and warping back shows it elsewhere for 0.2 ms (the fallback if the tap is off). Posting to the annotated session tap, `postToPid`, or rewriting in the annotated tap doesn't drop the icon.
+- An event's `eventSourceUserData` can be set only once; later writes are ignored without an error. The landing spot is packed into it.
+- `CGWindowListCopyWindowInfo(.optionIncludingWindow, id)` leaves out windows that are off screen. `CGWindowListCreateDescriptionFromArray` doesn't. The list also has a spare copy of each icon window at (0, 0).
+- Separate processes can share a bundle ID, so icon ids get `#app2` and so on.
+- `NSApp.terminate` called inside a main-actor task blocks the main queue while it waits (`.terminateLater`), so nothing async finishes. Call it from `RunLoop.main.perform`.
+- macOS can turn an event tap off mid-move when the Mac is busy (`tapDisabledByTimeout`); the filter turns itself back on while Perch holds an icon. A held click is never posted twice: late is fine, double isn't.
+- Now and then (about 1 in 100) an icon ignores the press and stays put. The next aim in the same pass gets it.
+- Window animations, and their completion handlers, don't run while the screen is locked. Windows of any app can't be read or pictured then either.
+- **An icon released away from the bar is turned off** (System Settings → Menu Bar), and relaunching its app doesn't bring it back. A real click during a move, or up to about 40 ms after the release, does exactly that. `PointerGuard` holds real clicks until the drop has registered, then replays them. An event copied in a tap loses a new mark when posted again: build a fresh one.
+- A lifted icon released within 70 ms is always fine. From about 100 ms macOS decides it was dragged off the bar and turns it off, whatever is posted after. So `IconMover` gives up waiting for the lift after 60 ms and releases.
+- Never run a second mover while Perch is moving icons, and never kill one mid-move: it turned off George's User icon once (System Settings → Menu Bar → Fast User Switching brings it back).
+- macOS draws an icon only if its window starts at least 20 pt right of the notch area's edge (868 on the test Mac; at 867 it isn't drawn). `LayoutEngine.notchGap`.
+- **When icons don't all fit, macOS leaves the leftmost undrawn and shuffles the order of the rest**, then puts them back once they fit. Never read the order from the bar then: `LayoutEngine.unshuffled` goes by the last order that fit (`shownOrder` in defaults). macOS's screen recording sign takes 48 pt and Perch can't see it for a second or two, so `isOverfull` also looks for an icon pushed under the notch.
+- Try new event variants on throwaway icons only, with a new bundle id each time one gets turned off.
+- A plain click addressed the same way opens any icon, hidden or not, and the pointer doesn't move. Time Tracker ignores AXPress but answers this.
+- Never click twice "to be sure": Background Sounds is an on/off switch, and Gemini's icon closes the window it opened.
+- A hidden Control Center panel (Bluetooth, User) opens off screen and its AXWindow can be moved. OneDrive's menu says it moved but doesn't, so check.
 - Removing a status item makes macOS forget its saved position, so Perch's items switch between two autosave names to move.
 - AXPress on a hidden (off-screen) icon opens its menu off screen. While open, the AXMenu child of the item exposes every item (title, enabled, AXMenuItemMarkChar, AXMenuItemCmdChar/Modifiers: 1 shift, 2 option, 4 control, 8 no command) and submenus; AXPress on any item, even in a closed submenu, picks it. AXCancel on the AXMenu closes it.
 - Panel-style icons (Stats) open an AXWindow whose position is settable.
 - Each display draws its own copy of the status item windows.
-- AX hit test (`AXUIElementCopyElementAtPosition`) on empty menu bar space returns role AXMenuBar owned by the front app; app menus and icons return AXMenuBarItem. That's how Perch spots an empty-space click.
+- AX hit test (`AXUIElementCopyElementAtPosition`) on empty menu bar space returns role AXMenuBar owned by the front app; app menus and icons return AXMenuBarItem. That's how Perch spots an empty-space click. With T3 Code in front, nothing answers for 1.4 s after a click on empty space (`kAXErrorCannotComplete`), so Perch gives it 0.1 s and then calls the spot empty if no menu opened (they take 25 to 70 ms) and no icon is there. It also remembers where that app's menus end, for a click on one while it's still busy. A timeout set on the system-wide element applies to the whole process: set it back to 0.
 - A collapsed divider is clamped to about 5,000 pt wide; its right edge is still where hidden icons end.
 - Saved positions are kept to about seven significant digits (290.00116 and 290.00113 are neighbors): nothing fits between two spots one step apart.
 - A new status item sits at x = 0 just below the main screen for a moment, then off screen to the left, then at its spot.
@@ -75,4 +94,6 @@
 - Live Activities (`com.apple.controlcenter#<app>.liveActivity`) have no saved position. macOS always puts them just right of the divider, at the left end of the shown icons, so they can't be hidden or reordered. Checked again 2026-11-20 with T3's: moving the divider one icon left or right moves the Live Activity with it. The only switch in System Settings is Notifications → "Allow Live Activities from iPhone", which covers iPhone ones, not a Mac app's.
 
 ## Testing
-Testing happens on a MacBook Pro with a notch, sometimes with an external display as the main one. Perch never sends synthetic clicks; test drags go through a temporary in-app hook that feeds mouse events to Perch's own Arrange window (never committed).
+Testing Background Sounds turns real audio on: `defaults read com.apple.ComfortSounds comfortSoundsEnabled` should be 0 afterwards.
+
+Testing happens on a MacBook Pro with a notch, sometimes with an external display as the main one. Test drags go through a temporary in-app hook that feeds mouse events to Perch's own Arrange window (never committed).

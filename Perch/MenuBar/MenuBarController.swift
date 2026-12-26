@@ -25,45 +25,28 @@ final class MenuBarController: NSObject, ObservableObject {
         var isRevealed: Bool { self == .revealed }
     }
 
-    /// Each of Perch's items has two names it switches between. To move an
-    /// item, Perch creates it again under the other name at the new position,
-    /// then removes the old one: removing an item makes macOS forget its
-    /// position, so the new one can't reuse the old name.
+    /// The names macOS saves the spots of Perch's items under. Earlier versions
+    /// switched between two for each, so use whichever one is saved.
     private enum Autosave {
         static let perchNames = ["PerchIcon", "PerchIconB"]
         static let dividerNames = ["PerchHiddenDivider", "PerchHiddenDividerB"]
-        static let all = perchNames + dividerNames
         private static let perchKey = "perchItemName"
         private static let dividerKey = "dividerItemName"
 
         static var perch: String { current(perchNames, perchKey) }
         static var hidden: String { current(dividerNames, dividerKey) }
 
-        /// Switches to the other name and returns it.
-        static func switchPerch() -> String { next(perchNames, perchKey) }
-        static func switchDivider() -> String { next(dividerNames, dividerKey) }
-
-        static func resetNames() {
-            UserDefaults.standard.removeObject(forKey: perchKey)
-            UserDefaults.standard.removeObject(forKey: dividerKey)
-        }
-
         private static func current(_ names: [String], _ key: String) -> String {
             UserDefaults.standard.string(forKey: key).flatMap { names.contains($0) ? $0 : nil } ?? names[0]
-        }
-
-        private static func next(_ names: [String], _ key: String) -> String {
-            let name = current(names, key) == names[0] ? names[1] : names[0]
-            UserDefaults.standard.set(name, forKey: key)
-            return name
         }
     }
 
     /// macOS orders status items by a saved "preferred position": smaller means
-    /// further right. Control Center sits around 130. Seeding these before the
-    /// items exist puts Perch just left of Control Center with the divider beside it.
+    /// further right. Before the first launch, this puts Perch's item just left
+    /// of Control Center and the divider left of every icon, so nothing is
+    /// hidden until there's no room for it.
     private static var seededPositions: [String: Double] {
-        [Autosave.perch: 100, Autosave.hidden: 101]
+        [Autosave.perch: 100, Autosave.hidden: 20_000]
     }
 
     private static let collapsedLength: CGFloat = 10_000
@@ -99,7 +82,7 @@ final class MenuBarController: NSObject, ObservableObject {
             updatePerchIcon()
             if hasAccessibility, waitsForAccessibility {
                 waitsForAccessibility = false
-                Task { await firstHide() }
+                firstHide()
             } else if !hasAccessibility {
                 // Perch can no longer see the icons or open hidden ones: show
                 // them all, and hide again once the permission is back.
@@ -110,15 +93,10 @@ final class MenuBarController: NSObject, ObservableObject {
         }
     }
 
-    /// Places the divider from a real look at the bar, before Perch first
-    /// hides anything (set by the layout engine). False if it couldn't look
-    /// yet (a menu was open, say).
-    var placeFirst: (() async -> Bool)?
     /// Perch started without Accessibility, so it hasn't hidden anything yet.
     private var waitsForAccessibility = false
-    /// The divider has been placed from a real look at the bar, so hiding is safe.
+    /// Perch's items are in the bar and it can see the icons, so hiding is safe.
     private var hasPlaced = false
-    private var isFirstHiding = false
 
     /// What's in the bar for Perch right now.
     private var barItem: PerchBarItem { hasAccessibility ? preferences.barItem : .icon }
@@ -129,7 +107,6 @@ final class MenuBarController: NSObject, ObservableObject {
     private var hiddenDivider: NSStatusItem!
     private var cancellables = Set<AnyCancellable>()
     private var placementAttempts = 0
-    private var hasReset = false
     private var barClickMonitor: Any?
     private var dividerMoveObserver: NSObjectProtocol?
     /// The divider's right edge when last seen, in screen points.
@@ -152,18 +129,13 @@ final class MenuBarController: NSObject, ObservableObject {
     // MARK: - Showing and hiding
 
     /// Shows every icon in the bar: at launch, to picture icons for Perch's
-    /// bar; when Accessibility is turned off or exact pictures are turned on;
-    /// and as a last resort for an icon it can't open otherwise.
+    /// bar, and when Accessibility is turned off or exact pictures are turned on.
     func reveal() {
-        stopMenuWatch()
-        isTemporaryReveal = false
         visibility = .revealed
         apply()
     }
 
     func collapse() {
-        stopMenuWatch()
-        isTemporaryReveal = false
         // Every caller, not just the bird: without Accessibility, or before the
         // divider has a real spot, hiding could hide the icons you want.
         guard hasAccessibility, hasPlaced else {
@@ -172,107 +144,8 @@ final class MenuBarController: NSObject, ObservableObject {
             apply()
             return
         }
-        guard perchIsRightOfDivider() else {
-            // The bird ended up on the hidden side, so hiding would hide Perch
-            // itself. Put Perch back next to Control Center, once. If macOS
-            // still puts it on the wrong side, stay revealed rather than loop.
-            if hasReset {
-                log.error("Perch's items are still out of order; staying revealed")
-                visibility = .revealed
-                apply()
-            } else {
-                log.notice("Perch's items were out of order; resetting their positions")
-                hasReset = true
-                resetPositions()
-            }
-            return
-        }
-        hasReset = false
         visibility = .collapsed
         apply()
-    }
-
-    /// True while the bar is out only for an icon opened from the drawer or
-    /// Spotlight, so Perch hides it again when that icon's menu closes.
-    private(set) var isTemporaryReveal = false
-
-    /// Opens a hidden icon picked from the drawer or Spotlight: shows the hidden icons just
-    /// long enough for its menu, then hides them again when the menu closes.
-    func openTemporarily(_ item: MenuBarItem) {
-        // A newer open replaces an older one that hasn't finished.
-        stopMenuWatch()
-        if !visibility.isRevealed {
-            visibility = .revealed
-            apply()
-            isTemporaryReveal = true
-        }
-        pendingOpen += 1
-        let request = pendingOpen
-        let isCurrent = { [weak self] in
-            guard let self else { return false }
-            return self.pendingOpen == request && self.visibility.isRevealed
-        }
-        // Its menu opens wherever the icon is, so wait until it's on screen.
-        whenOnScreen(item, attempts: 20) { [weak self] onScreen in
-            guard let self, isCurrent() else { return }
-            guard onScreen else {
-                self.log.notice("\(item.displayName, privacy: .public) didn't come on screen; not opening it")
-                if self.isTemporaryReveal { self.collapse() }
-                return
-            }
-            ItemOpener.open(item, if: isCurrent)
-            if self.isTemporaryReveal { self.collapseWhenMenuCloses() }
-        }
-    }
-
-    /// The latest `openTemporarily` request; older ones that are still waiting give up.
-    private var pendingOpen = 0
-
-    /// Calls `action(true)` once the icon has moved on screen, checking every
-    /// 50 ms for up to `attempts` tries, or `action(false)` if it never does.
-    private func whenOnScreen(_ item: MenuBarItem, attempts: Int, _ action: @escaping (Bool) -> Void) {
-        let onScreen = AX.frame(of: item.element).map { MenuBarGeometry.isOnScreen($0, screen: screen) } ?? false
-        if onScreen {
-            // A moment more for the move to settle.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
-                action(true)
-            }
-            return
-        }
-        guard attempts > 0 else { return action(false) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.whenOnScreen(item, attempts: attempts - 1, action)
-        }
-    }
-
-    private var menuWatch: Timer?
-
-    private func stopMenuWatch() {
-        menuWatch?.invalidate()
-        menuWatch = nil
-    }
-
-    /// Checks twice a second while the opened menu is up, and only then.
-    private func collapseWhenMenuCloses() {
-        stopMenuWatch()
-        var checks = 0
-        var sawMenu = false
-        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                checks += 1
-                let open = MenuBarGeometry.isMenuOpen()
-                sawMenu = sawMenu || open
-                // Done when the menu closed, or if none ever opened, or after 2 minutes.
-                if (!open && (sawMenu || checks >= 5)) || checks > 300 {
-                    self.stopMenuWatch()
-                    if self.visibility.isRevealed { self.collapse() }
-                }
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        menuWatch = timer
     }
 
     // MARK: - Geometry for the layout engine
@@ -287,7 +160,9 @@ final class MenuBarController: NSObject, ObservableObject {
     /// The display whose menu bar holds Perch's items.
     var screen: NSScreen? {
         if perchItem.isVisible, let screen = perchItem.button?.window?.screen { return screen }
-        return anchorFrame().flatMap(PanelAnchorScreen.of) ?? NSScreen.main
+        // Hidden automatically, the bar can sit above its screen, on the display over it.
+        let frame = anchorFrame().flatMap { MenuBarGeometry.isInMenuBar(NSPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
+        return frame.flatMap(PanelAnchorScreen.of) ?? NSScreen.main
     }
 
     /// Bottom-left origin, like window frames. The divider's right edge is
@@ -296,25 +171,6 @@ final class MenuBarController: NSObject, ObservableObject {
         if perchItem.isVisible, let frame = perchItem.button?.window?.frame, frame.height > 0 { return frame }
         guard let frame = hiddenDivider.button?.window?.frame, frame.height > 0 else { return nil }
         return NSRect(x: frame.maxX - 1, y: frame.minY, width: 1, height: frame.height)
-    }
-
-    /// Puts Perch's items back next to Control Center, in the right order.
-    func resetPositions() {
-        for item in [perchItem, hiddenDivider] {
-            if let item { NSStatusBar.system.removeStatusItem(item) }
-        }
-        let defaults = UserDefaults.standard
-        for name in Autosave.all {
-            defaults.removeObject(forKey: Self.positionKey(name))
-            defaults.removeObject(forKey: "NSStatusItem Visible \(name)")
-            defaults.removeObject(forKey: "NSStatusItem VisibleCC \(name)")
-        }
-        Autosave.resetNames()
-        hasPlaced = false
-        visibility = .revealed
-        seedPositionsIfNeeded()
-        createItems()
-        collapseOncePlaced()
     }
 
     // MARK: - Items
@@ -378,52 +234,13 @@ final class MenuBarController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Moving Perch's own items
+    /// The layout engine is about to move an icon: the changes that follow are Perch's doing.
+    func barWillChange() { settlesAt = Date().addingTimeInterval(Self.settleTime) }
 
-    /// Saved position of the divider: everything with a larger position (further
-    /// left) is hidden. See `StatusItemPositions`.
-    var dividerPosition: Double? {
-        UserDefaults.standard.object(forKey: Self.positionKey(Autosave.hidden)) as? Double
-    }
-
-    var perchPosition: Double? {
-        UserDefaults.standard.object(forKey: Self.positionKey(Autosave.perch)) as? Double
-    }
-
-    /// Moves the divider by recreating it at `position`. Instant, and no mouse:
-    /// macOS puts a new item wherever its saved position says.
-    /// False if it's already there. Spots next to an icon Perch can't read
-    /// can be very close together, so "there" means within a millionth.
-    @discardableResult
-    func moveDivider(to position: Double) -> Bool {
-        guard dividerPosition.map({ abs($0 - position) > 1e-6 }) ?? true else { return false }
-        let old = hiddenDivider
-        Self.save(position, for: Autosave.switchDivider())
-        makeDivider()
-        if let old { NSStatusBar.system.removeStatusItem(old) }
-        apply()
-        return true
-    }
-
-    /// Moves Perch's own line or icon the same way. False if it's already there.
-    @discardableResult
-    func movePerch(to position: Double) -> Bool {
-        guard perchPosition.map({ abs($0 - position) > 1e-6 }) ?? true else { return false }
-        let old = perchItem
-        Self.save(position, for: Autosave.switchPerch())
-        settlesAt = Date().addingTimeInterval(Self.settleTime)
-        makePerchItem()
-        if let old { NSStatusBar.system.removeStatusItem(old) }
-        apply()
-        return true
-    }
-
-    private static func save(_ position: Double, for name: String) {
-        let defaults = UserDefaults.standard
-        defaults.set(position, forKey: positionKey(name))
-        // Removing an item can mark it hidden; a new one should show.
-        defaults.removeObject(forKey: "NSStatusItem Visible \(name)")
-        defaults.removeObject(forKey: "NSStatusItem VisibleCC \(name)")
+    /// The moves are done; anything that changes from here on is news again.
+    func barSettled() {
+        settlesAt = Date().addingTimeInterval(0.3)
+        dividerRightEdge = hiddenDivider.button?.window?.frame.maxX
     }
 
     /// Earlier versions had an "Archived" divider. Remove its saved state.
@@ -537,43 +354,6 @@ final class MenuBarController: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.waitForPlacement() }
     }
 
-    /// Waits until the divider has its new frame after a move. A new status
-    /// item first sits off the menu bar for about half a second, then is laid
-    /// out for a while as if the old one were still there, so a frame counts
-    /// only once it's in a menu bar and has held still for 0.6 s (2.5 s at most).
-    func settle() async {
-        var last: [NSRect?] = []
-        var steady = 0
-        for _ in 0..<50 {
-            try? await Task.sleep(for: .milliseconds(50))
-            // Perch's own item too, when it's showing: it may be the one that moved.
-            let now = [screenFrame(of: hiddenDivider)] + (perchItem.isVisible ? [screenFrame(of: perchItem)] : [])
-            if now == last, now.allSatisfy({ $0.map(Self.isOnMenuBar) ?? false }) {
-                steady += 1
-                if steady >= 12 { return }
-            } else {
-                steady = 0
-            }
-            last = now
-        }
-    }
-
-    /// Whether a frame (top-left origin) sits along the top of a screen, or
-    /// just above it when the menu bar hides itself, with its right edge on
-    /// that screen. Before it's placed, a new item sits at x = 0 just below
-    /// the main screen, which is where a display stacked below has its menu
-    /// bar; no placed item is ever at x = 0 (the Apple menu is there), so that
-    /// one spot doesn't count. Next it sits off screen to the left.
-    private static func isOnMenuBar(_ frame: CGRect) -> Bool {
-        guard frame.minX != 0 else { return false }
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return NSScreen.screens.contains {
-            let top = primaryHeight - $0.frame.maxY
-            return frame.minY > top - 60 && frame.minY < top + 2
-                && frame.maxX > $0.frame.minX && frame.maxX <= $0.frame.maxX + 1
-        }
-    }
-
     private func waitForPlacement() {
         let placed = screenFrame(of: hiddenDivider) != nil
             && (!perchItem.isVisible || screenFrame(of: perchItem) != nil)
@@ -590,7 +370,7 @@ final class MenuBarController: NSObject, ObservableObject {
                     waitsForAccessibility = true
                     return
                 }
-                await firstHide()
+                firstHide()
             }
             return
         }
@@ -598,30 +378,13 @@ final class MenuBarController: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.waitForPlacement() }
     }
 
-    /// Hides only once the divider is where a real look at the bar puts it:
-    /// at a stale spot, icons you want to see could vanish.
-    private func firstHide() async {
-        guard !isFirstHiding else { return }
-        isFirstHiding = true
-        defer { isFirstHiding = false }
-        while await placeFirst?() == false {
-            guard hasAccessibility else { return }
-            if AppRestarter.screenIsLocked {
-                // Nothing to look at until it's unlocked; don't check every second all night.
-                await AppRestarter.waitForUnlock()
-            } else {
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
+    /// Hides what's left of the divider, then lets the layout engine check
+    /// that everything is on the right side of it.
+    private func firstHide() {
         guard hasAccessibility else { return }
         hasPlaced = true
         collapse()
         onReady?()
-    }
-
-    private func perchIsRightOfDivider() -> Bool {
-        guard let perch = perchFrame(), let divider = screenFrame(of: hiddenDivider) else { return true }
-        return divider.maxX <= perch.minX + 1
     }
 
     /// Item frame converted to screen coordinates with a top-left origin,
@@ -666,15 +429,19 @@ final class MenuBarController: NSObject, ObservableObject {
     /// only for clicks inside the menu bar. Nothing runs between clicks.
     private func watchEmptyBarClicks() {
         barClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            MainActor.assumeIsolated { self?.barClicked(event) }
+            MainActor.assumeIsolated {
+                guard !IconMover.isOwn(event) else { return }
+                self?.barClicked(event)
+            }
         }
     }
 
     private func barClicked(_ event: NSEvent) {
         // Single clicks only, and not ⌘-drags.
         guard event.clickCount == 1, !event.modifierFlags.contains(.command),
-              MenuBarGeometry.isEmptyMenuBarSpace(NSEvent.mouseLocation),
-              !MenuBarGeometry.isMenuOpen() else { return }
+              // First: the click may be closing a menu.
+              !MenuBarGeometry.isMenuOpen(),
+              MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
         if Self.wantsArrange(event) {
             openArrange?()
         } else {
