@@ -44,7 +44,7 @@ final class IconImages: ObservableObject {
     func image(for item: MenuBarItem) -> NSImage? { images[item.key] }
 
     /// Rescans and pictures whatever needs it, following all of Perch's rules
-    /// (drawer on, permission, no menu open). Set by the app; Settings calls it.
+    /// (drawer on, permission, no menu open). Set by the app.
     var refresh: (() async -> Void)?
 
     private var themeObserver: NSObjectProtocol?
@@ -116,12 +116,8 @@ final class IconImages: ObservableObject {
         let pictures = await withTaskGroup(of: (String, NSImage)?.self) { group in
             for job in jobs {
                 // SCWindow frames use a top-left origin on the primary display.
-                let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
                 let mid = CGPoint(x: job.window.frame.midX, y: job.window.frame.midY)
-                let scale = NSScreen.screens.first { screen in
-                    CGRect(x: screen.frame.minX, y: primaryTop - screen.frame.maxY,
-                           width: screen.frame.width, height: screen.frame.height).contains(mid)
-                }?.backingScaleFactor ?? 2
+                let scale = NSScreen.screens.first { $0.topDownFrame.contains(mid) }?.backingScaleFactor ?? 2
                 group.addTask {
                     let config = SCStreamConfiguration()
                     config.width = Int(job.window.frame.width * scale)

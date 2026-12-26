@@ -3,7 +3,7 @@ import ApplicationServices
 
 /// One icon in the menu bar, owned by some app.
 struct MenuBarItem: Identifiable {
-    enum Section: Int, CaseIterable {
+    enum Section {
         case hidden
         case shown
         /// macOS isn't drawing it: the app's icon is turned off in

@@ -38,17 +38,17 @@ struct SettingsView: View {
                     Text(loginError).foregroundStyle(.red)
                 }
                 Picker("In the menu bar", selection: $preferences.barItem) {
-                    ForEach(PerchBarItem.allCases) { Text($0.title).tag($0) }
+                    ForEach(PerchBarItem.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 if preferences.barItem == .icon {
                     Picker("Icon", selection: $preferences.iconStyle) {
-                        ForEach(PerchIconStyle.allCases) { style in
+                        ForEach(PerchIconStyle.allCases, id: \.self) { style in
                             Label(style.title, systemImage: style.symbolName(revealed: false)).tag(style)
                         }
                     }
                 }
                 Picker("Arrange", selection: $preferences.arrangeStyle) {
-                    ForEach(ArrangeStyle.allCases) { Text($0.title).tag($0) }
+                    ForEach(ArrangeStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .help("Where Arrange opens when you right-click the menu bar.")
             }

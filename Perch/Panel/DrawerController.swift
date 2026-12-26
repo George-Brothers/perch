@@ -8,12 +8,8 @@ import SwiftUI
 final class DrawerController {
     private let engine: LayoutEngine
     private let images: IconImages
-    private let preferences: Preferences
     private var panel: PerchPanel?
     private var anchor: PanelAnchor?
-    private var outsideClickMonitor: Any?
-    private var keyMonitor: Any?
-    private var resizeObserver: NSObjectProtocol?
     /// Bumped on every open, so a fade-out that finishes late doesn't hide a
     /// reopened drawer, and a click from an earlier opening can tell it's stale.
     private(set) var generation = 0
@@ -26,10 +22,9 @@ final class DrawerController {
     private let state = DrawerState()
     var onOpenArrange: (() -> Void)?
 
-    init(engine: LayoutEngine, images: IconImages, preferences: Preferences) {
+    init(engine: LayoutEngine, images: IconImages) {
         self.engine = engine
         self.images = images
-        self.preferences = preferences
     }
 
     /// False as soon as closing starts, so a click during the fade reopens it.
@@ -45,7 +40,7 @@ final class DrawerController {
         self.panel = panel
         generation += 1
         isOpen = true
-        position(panel)
+        position()
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         panel.makeKey() // for Escape
@@ -54,7 +49,7 @@ final class DrawerController {
             context.duration = 0.12
             panel.animator().alphaValue = 1
         }
-        installMonitors()
+        panel.watchForClose { [weak self] in self?.close() }
 
         // Hidden icons are off screen, so the pictures come from the last time
         // they were showing. Just refresh which icons are hidden.
@@ -64,7 +59,7 @@ final class DrawerController {
     func close() {
         guard isOpen, let panel else { return }
         isOpen = false
-        removeMonitors()
+        panel.stopWatching()
         let closing = generation
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.1
@@ -77,24 +72,9 @@ final class DrawerController {
     }
 
     private func makePanel() -> PerchPanel {
-        let panel = PerchPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 200, height: 40),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: true
-        )
-        panel.isFloatingPanel = true
-        panel.level = .popUpMenu
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-
         let view = DrawerView(
             engine: engine,
             images: images,
-            preferences: preferences,
             state: state,
             onOpen: { [weak self] item, iconMinX in
                 guard let self, let panel = self.panel, self.state.activeKey == nil else { return }
@@ -114,63 +94,18 @@ final class DrawerController {
             },
             onClose: { [weak self] in self?.close() }
         )
-        let hosting = NSHostingController(rootView: view)
-        hosting.sizingOptions = [.preferredContentSize]
-        panel.contentViewController = hosting
-
-        // Keep the right edge under the bird as the drawer grows or shrinks.
-        resizeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: panel, queue: .main
-        ) { [weak self, weak panel] _ in
-            MainActor.assumeIsolated {
-                guard let self, let panel else { return }
-                self.position(panel)
-            }
-        }
-        return panel
+        // Its right edge stays under the bird as it grows or shrinks.
+        return PerchPanel(view) { [weak self] in self?.position() }
     }
 
-    private func position(_ panel: NSPanel) {
-        let size = panel.frame.size
-        // While Control Center restarts, Perch's items can briefly report a
-        // frame away from the menu bar; hang from the top of the screen then.
-        let anchorFrame = anchor?().flatMap { MenuBarGeometry.isInMenuBar(NSPoint(x: $0.midX, y: $0.midY)) ? $0 : nil }
+    private func position() {
+        guard let panel else { return }
+        let anchorFrame = PanelAnchorScreen.frame(anchor)
         guard let screen = anchorFrame.flatMap(PanelAnchorScreen.of) ?? NSScreen.main else { return }
-        let barBottom = screen.frame.maxY - MenuBarGeometry.menuBarHeight(for: screen)
-        let visible = screen.frame
-        var x = (anchorFrame?.maxX ?? visible.maxX - 8) - size.width + 1
-        x = min(max(x, visible.minX + 8), visible.maxX - size.width - 8)
-        let origin = NSPoint(x: x.rounded(), y: (barBottom - 5 - size.height).rounded())
-        if panel.frame.origin != origin {
-            panel.setFrameOrigin(origin)
-        }
-    }
-
-    private func installMonitors() {
-        removeMonitors()
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] event in
-            MainActor.assumeIsolated {
-                // Perch's own moves post a click too.
-                guard !IconMover.isOwn(event) else { return }
-                // Empty menu bar space toggles the panel itself (see MenuBarController).
-                guard let self, !MenuBarGeometry.isEmptyMenuBarSpace(event.locationInWindow) else { return }
-                self.close()
-            }
-        }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return event } // Escape
-            MainActor.assumeIsolated { self?.close() }
-            return nil
-        }
-    }
-
-    private func removeMonitors() {
-        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        outsideClickMonitor = nil
-        keyMonitor = nil
+        let width = panel.frame.width
+        let x = (anchorFrame?.maxX ?? screen.frame.maxX - 8) - width + 1
+        panel.setTopLeft(x: min(max(x, screen.frame.minX + 8), screen.frame.maxX - width - 8),
+                         y: screen.frame.maxY - MenuBarGeometry.menuBarHeight(for: screen) - 5)
     }
 }
 
@@ -178,7 +113,6 @@ final class DrawerController {
 struct DrawerView: View {
     @ObservedObject var engine: LayoutEngine
     @ObservedObject var images: IconImages
-    @ObservedObject var preferences: Preferences
     @ObservedObject var state: DrawerState
     /// The icon, and its left edge within the bar.
     let onOpen: (MenuBarItem, CGFloat) -> Void
@@ -238,18 +172,12 @@ struct DrawerView: View {
     private func priorityMenu(for item: MenuBarItem) -> some View {
         Text(item.displayName)
         Divider()
-        if engine.isWaitingForRoom(item) {
-            // Already set to show; it's here because the menu bar is full.
-            Text("Hidden until there's room")
-            Button("Show Anyway") {
-                onClose()
-                engine.place(item, .before(.divider, shown: true))
-            }
-        } else {
-            Button("Show in Menu Bar") {
-                onClose()
-                engine.place(item, .before(.divider, shown: true))
-            }
+        // Already set to show; it's here because the menu bar is full.
+        let isWaiting = engine.isWaitingForRoom(item)
+        if isWaiting { Text("Hidden until there's room") }
+        Button(isWaiting ? "Show Anyway" : "Show in Menu Bar") {
+            onClose()
+            engine.place(item, before: .divider, shown: true)
         }
         Divider()
         Button("Arrange Icons…", action: onArrange)
@@ -313,7 +241,6 @@ private struct DrawerIcon: View {
         .accessibilityLabel(item.displayName)
     }
 }
-
 
 /// Perch's bar and Arrange are always dark, so they stand out over any window.
 extension View {

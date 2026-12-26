@@ -4,7 +4,7 @@ import SwiftUI
 /// The Guide, from Settings → Guide (and the end of setup). Topics are listed
 /// on the left; pick any one to learn it, with a button on most to try it
 /// right away. Next steps through them in order.
-struct GuideView: View {
+struct GuideView: PerchPage {
     @ObservedObject var permissions: Permissions
     @ObservedObject var preferences: Preferences
     let onShowHiddenIcons: () -> Void
@@ -15,6 +15,7 @@ struct GuideView: View {
     /// The topic list, then the topic itself.
     static let sidebarWidth: CGFloat = 190
     static let pageWidth: CGFloat = 640
+    static let titleSize: CGFloat = 22
     static let size = CGSize(width: sidebarWidth + 1 + pageWidth, height: 530)
 
     enum Page: Int, CaseIterable {
@@ -145,9 +146,7 @@ struct GuideView: View {
             para("Perch uses Accessibility to locate menu bar icons, reposition them, and open hidden ones. It uses this access for nothing else.")
             HStack(spacing: 12) {
                 if permissions.hasAccessibility {
-                    Label("Accessibility access granted", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.system(size: 13, weight: .medium))
+                    accessGranted
                 } else {
                     Button("Allow Accessibility…") { permissions.requestAccessibility() }
                         .buttonStyle(.borderedProminent)
@@ -185,12 +184,7 @@ struct GuideView: View {
                 }
                 GridRow {
                     Text("In the menu bar").foregroundStyle(.secondary)
-                    Picker("", selection: $preferences.barItem) {
-                        ForEach(PerchBarItem.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    segments($preferences.barItem, title: \.title)
                 }
             }
             .font(.system(size: 13))
@@ -208,20 +202,6 @@ struct GuideView: View {
         case .line: "Line: a thin line marks where hidden icons begin. Clicking it works like clicking empty space."
         case .icon: "Icon: a small Perch icon in the menu bar that you can click."
         }
-    }
-
-    private func title(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 22, weight: .semibold))
-            .padding(.bottom, 2)
-    }
-
-    private func para(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(.secondary)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func tryButton(_ label: String, action: @escaping () -> Void) -> some View {
@@ -272,10 +252,7 @@ struct GuideView: View {
                 MiniMenuBar(highlightEmpty: false)
             }
         case .access:
-            Image(systemName: permissions.hasAccessibility ? "checkmark.shield.fill" : "hand.raised.fill")
-                .font(.system(size: 64, weight: .light))
-                .foregroundStyle(permissions.hasAccessibility ? Color.green : Color.accentColor)
-                .contentTransition(.symbolEffect(.replace))
+            accessShield
         case .hidden:
             VStack(spacing: 8) {
                 MiniMenuBar(highlightEmpty: true)
@@ -292,6 +269,53 @@ struct GuideView: View {
     }
 }
 
+/// What the Guide and setup both draw their pages from.
+@MainActor
+protocol PerchPage: View {
+    var permissions: Permissions { get }
+    static var titleSize: CGFloat { get }
+}
+
+extension PerchPage {
+    func title(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: Self.titleSize, weight: .semibold))
+            .padding(.bottom, 2)
+    }
+
+    func para(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(.secondary)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A raised hand until Accessibility is allowed.
+    var accessShield: some View {
+        Image(systemName: permissions.hasAccessibility ? "checkmark.shield.fill" : "hand.raised.fill")
+            .font(.system(size: 64, weight: .light))
+            .foregroundStyle(permissions.hasAccessibility ? Color.green : Color.accentColor)
+            .contentTransition(.symbolEffect(.replace))
+    }
+
+    var accessGranted: some View {
+        Label("Accessibility access granted", systemImage: "checkmark.circle.fill")
+            .foregroundStyle(.green)
+            .font(.system(size: 13, weight: .medium))
+    }
+
+    /// Every choice side by side.
+    func segments<Choice: CaseIterable & Hashable>(_ selection: Binding<Choice>, title: KeyPath<Choice, String>) -> some View {
+        Picker("", selection: selection) {
+            ForEach(Array(Choice.allCases), id: \.self) { Text($0[keyPath: title]).tag($0) }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+    }
+}
+
 /// Launch at login, as a plain switch.
 struct LoginToggle: View {
     @State private var on = LaunchAtLogin.isEnabled || LaunchAtLogin.needsApproval
@@ -301,8 +325,7 @@ struct LoginToggle: View {
         HStack(spacing: 10) {
             Toggle("", isOn: Binding(get: { on }, set: { value in
                 try? LaunchAtLogin.setEnabled(value)
-                on = LaunchAtLogin.isEnabled || LaunchAtLogin.needsApproval
-                needsApproval = LaunchAtLogin.needsApproval
+                refresh()
             }))
             .labelsHidden()
             .toggleStyle(.switch)

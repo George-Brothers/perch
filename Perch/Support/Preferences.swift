@@ -1,12 +1,10 @@
 import AppKit
 import Combine
 
-enum PerchIconStyle: String, CaseIterable, Identifiable {
+enum PerchIconStyle: String, CaseIterable {
     case bird
     case chevron
     case dots
-
-    var id: String { rawValue }
 
     var title: String {
         switch self {
@@ -27,15 +25,13 @@ enum PerchIconStyle: String, CaseIterable, Identifiable {
 }
 
 /// What Perch puts in the menu bar for itself.
-enum PerchBarItem: String, CaseIterable, Identifiable {
+enum PerchBarItem: String, CaseIterable {
     /// Nothing: click empty menu bar space instead. Takes no room at all.
     case none
     /// A thin line where the hidden icons start.
     case line
     /// Perch's icon (see `PerchIconStyle`).
     case icon
-
-    var id: String { rawValue }
 
     var title: String {
         switch self {
@@ -48,13 +44,11 @@ enum PerchBarItem: String, CaseIterable, Identifiable {
 
 /// Where you want an icon. Its order in the bar is its priority: when the bar
 /// runs out of room, the leftmost icons are hidden until there's room again.
-enum IconPriority: String, CaseIterable, Identifiable {
+enum IconPriority: String {
     /// In the menu bar.
     case shown
     /// Only shown when you show hidden icons.
     case hidden
-
-    var id: String { rawValue }
 
     /// Reads values saved by earlier versions too ("always", "auto", "hide").
     init?(stored: String) {
@@ -67,11 +61,9 @@ enum IconPriority: String, CaseIterable, Identifiable {
 }
 
 /// Where Arrange opens: a bar under the menu bar, or over the menu bar itself.
-enum ArrangeStyle: String, CaseIterable, Identifiable {
+enum ArrangeStyle: String, CaseIterable {
     case below
     case over
-
-    var id: String { rawValue }
 
     var title: String {
         switch self {

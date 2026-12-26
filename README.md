@@ -1,4 +1,4 @@
-<img src="assets/icon-1024.png" width="96" height="96" alt="Perch icon">
+<img src="Perch/Assets.xcassets/AppIcon.appiconset/icon-1024.png" width="96" height="96" alt="Perch icon">
 
 # Perch
 

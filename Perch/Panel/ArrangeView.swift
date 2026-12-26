@@ -23,16 +23,8 @@ struct ArrangeBar: View {
     /// its toolbar shows them instead.
     var showsNotes = true
 
-    enum Row: Int, CaseIterable {
-        case hidden, bar
-
-        var title: String {
-            switch self {
-            case .bar: "Menu bar"
-            case .hidden: "Hidden"
-            }
-        }
-    }
+    /// The names are for the log.
+    enum Row: String { case hidden = "Hidden", bar = "Menu bar" }
 
     enum Slot: Hashable {
         case icon(String)
@@ -71,13 +63,8 @@ struct ArrangeBar: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 strip
-                if showsNotes, let note = ArrangeNotes.text(engine) {
-                    Text(note)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: max(stripWidth - 12, 220), alignment: .leading)
-                        .padding(.horizontal, 6)
+                if showsNotes, let note = engine.notice {
+                    ArrangeNote(text: note, width: max(stripWidth - 12, 220))
                 }
             }
         }
@@ -222,8 +209,8 @@ struct ArrangeBar: View {
         Text(item.displayName)
         Divider()
         switch row {
-        case .bar: Button("Hide") { engine.place(item, .before(.divider, shown: false)) }
-        case .hidden: Button("Show in Menu Bar") { engine.place(item, .before(.divider, shown: true)) }
+        case .bar: Button("Hide") { engine.place(item, before: .divider, shown: false) }
+        case .hidden: Button("Show in Menu Bar") { engine.place(item, before: .divider, shown: true) }
         }
     }
 
@@ -263,7 +250,7 @@ struct ArrangeBar: View {
                         grab: CGSize(width: value.startLocation.x - frame.minX, height: value.startLocation.y - frame.minY),
                         original: rows, frames: frames, rowFrames: rowFrames
                     )
-                    arrangeLog.debug("drag started from \(slot == .split ? "the line" : row.title, privacy: .public)")
+                    arrangeLog.debug("drag started from \(slot == .split ? "the line" : row.rawValue, privacy: .public)")
                 } else if drag == nil, !ignoredDrag {
                     ignoredDrag = true
                     arrangeLog.debug("drag ignored: nothing under the pointer")
@@ -360,29 +347,33 @@ struct ArrangeBar: View {
         guard let row, final != drag.original,
               let index = final[row]?.firstIndex(of: drag.slot)
         else {
-            arrangeLog.debug("drop ignored: \(row == nil ? "no side" : "same spot", privacy: .public) (from \(drag.from.title, privacy: .public) at \(Int(drag.location.x), privacy: .public),\(Int(drag.location.y), privacy: .public))")
+            arrangeLog.debug("drop ignored: \(row == nil ? "no side" : "same spot", privacy: .public) (from \(drag.from.rawValue, privacy: .public) at \(Int(drag.location.x), privacy: .public),\(Int(drag.location.y), privacy: .public))")
             return
         }
 
         let slots = final[row] ?? []
         let next = index + 1 < slots.count ? slots[index + 1] : nil
         let shown = row == .bar
-        let anchor: LayoutEngine.Anchor
-        switch next {
-        case .icon(let key)?: anchor = .icon(key)
-        case .perch?: anchor = .perch
-        case .split?, nil: anchor = shown ? .end : .divider
-        }
+        let anchor = anchor(next) ?? (shown ? .end : .divider)
         switch drag.slot {
         case .perch:
-            _ = engine.placePerch(.before(anchor, shown: true))
+            engine.placePerch(before: anchor)
         case .icon(let key):
             guard let item = item(key) else { break }
-            arrangeLog.debug("dropped \(item.displayName, privacy: .public) in \(row.title, privacy: .public)")
+            arrangeLog.debug("dropped \(item.displayName, privacy: .public) in \(row.rawValue, privacy: .public)")
             // Accepted: Arrange draws the engine's order from here. Refused: back where it was.
-            _ = engine.place(item, .before(anchor, shown: shown))
+            _ = engine.place(item, before: anchor, shown: shown)
         case .split:
             break
+        }
+    }
+
+    /// This slot, as something to put an icon next to.
+    private func anchor(_ slot: Slot?) -> LayoutEngine.Anchor? {
+        switch slot {
+        case .icon(let key)?: .icon(key)
+        case .perch?: .perch
+        case .split?, nil: nil
         }
     }
 
@@ -395,22 +386,17 @@ struct ArrangeBar: View {
         arrangeLog.debug("line moved by \(after.count - before.count, privacy: .public)")
         if after.count < before.count {
             // Shown at the left end of the bar, nearest the line first.
-            var anchor: LayoutEngine.Anchor
-            switch (original[.bar] ?? []).first {
-            case .icon(let key)?: anchor = .icon(key)
-            case .perch?: anchor = .perch
-            case .split?, nil: anchor = .end
-            }
+            var anchor = anchor(original[.bar]?.first) ?? .end
             for slot in before[after.count...].reversed() {
                 guard case .icon(let key) = slot, let item = item(key) else { continue }
-                guard engine.place(item, .before(anchor, shown: true)) else { break }
+                guard engine.place(item, before: anchor, shown: true) else { break }
                 anchor = .icon(key)
             }
         } else {
             // Hidden at the right end of Hidden, in order.
             for slot in after[before.count...] {
                 guard case .icon(let key) = slot, let item = item(key) else { continue }
-                guard engine.place(item, .before(.divider, shown: false)) else { break }
+                guard engine.place(item, before: .divider, shown: false) else { break }
             }
         }
     }
@@ -440,11 +426,18 @@ struct ArrangeBar: View {
     }
 }
 
-/// What Arrange has to tell you, if anything.
-enum ArrangeNotes {
-    @MainActor
-    static func text(_ engine: LayoutEngine) -> String? {
-        engine.notice
+/// What Arrange has to tell you, under the strip.
+private struct ArrangeNote: View {
+    let text: String
+    let width: CGFloat
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: width, alignment: .leading)
+            .padding(.horizontal, 6)
     }
 }
 
@@ -635,13 +628,8 @@ struct ArrangePanelView: View {
                     ScrollView(.horizontal, showsIndicators: false) { strip(notes: false) }
                         .defaultScrollAnchor(.trailing)
                         .frame(width: room)
-                    if let note = ArrangeNotes.text(engine) {
-                        Text(note)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(width: room - 12, alignment: .leading)
-                            .padding(.horizontal, 6)
+                    if let note = engine.notice {
+                        ArrangeNote(text: note, width: room - 12)
                     }
                 }
             } else {
@@ -687,7 +675,7 @@ struct ArrangePanelView: View {
 
     private var toolbar: some View {
         HStack(spacing: 6) {
-            Text(ArrangeNotes.text(engine) ?? "Drag icons to rearrange. Hidden icons are left of the line.")
+            Text(engine.notice ?? "Drag icons to rearrange. Hidden icons are left of the line.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

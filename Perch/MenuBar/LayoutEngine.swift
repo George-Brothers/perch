@@ -46,12 +46,7 @@ final class LayoutEngine: ObservableObject {
         case perch
     }
 
-    /// Where an icon goes in the bar.
-    enum Placement: Equatable {
-        /// Just left of another icon, the divider or Perch, ending up shown or hidden.
-        case before(Anchor, shown: Bool)
-    }
-
+    /// What an icon goes just left of.
     enum Anchor: Equatable {
         case icon(String)
         /// The left end of the shown icons.
@@ -89,11 +84,11 @@ final class LayoutEngine: ObservableObject {
     /// Arrange closed: you've seen its note.
     func clearNotice() { notice = nil }
 
-    /// Moves an icon to a spot, from Arrange or Perch's bar. False if it isn't
-    /// possible right now.
+    /// Moves an icon to a spot, from Arrange or Perch's bar, ending up shown or
+    /// hidden. False if it isn't possible right now.
     @discardableResult
-    func place(_ item: MenuBarItem, _ placement: Placement) -> Bool {
-        guard case .before(let anchor, let shown) = placement, canMove() else { return false }
+    func place(_ item: MenuBarItem, before anchor: Anchor, shown: Bool) -> Bool {
+        guard canMove() else { return false }
         var order = queued ?? shownOrder(in: items)
         order.removeAll { $0 == .icon(item.key) }
         if shown {
@@ -112,14 +107,12 @@ final class LayoutEngine: ObservableObject {
     }
 
     /// Where to put Perch's own item (its line or icon), from Arrange.
-    @discardableResult
-    func placePerch(_ placement: Placement) -> Bool {
-        guard case .before(let anchor, _) = placement, canMove() else { return false }
+    func placePerch(before anchor: Anchor) {
+        guard canMove() else { return }
         var order = queued ?? shownOrder(in: items)
         order.removeAll { $0 == .perch }
         order.insert(.perch, at: insertionIndex(for: anchor, in: order))
         queue(order)
-        return true
     }
 
     private func canMove() -> Bool {
@@ -325,7 +318,7 @@ final class LayoutEngine: ObservableObject {
             return
         }
         // Everything is out for a moment (to picture the icons, say).
-        if menuBar.visibility.isRevealed {
+        if menuBar.isRevealed {
             if queued != nil { scheduleArrange(after: 0.5) }
             return
         }
@@ -440,9 +433,8 @@ final class LayoutEngine: ObservableObject {
     /// Whether the menu bar Perch is in is drawn. In a full-screen Space it isn't, and an
     /// icon dropped where it would be is off the bar: macOS turns that icon off.
     private var isBarShowing: Bool {
-        guard let screen = menuBar.screen, let primary = NSScreen.screens.first else { return false }
-        let bar = CGRect(x: screen.frame.minX, y: primary.frame.maxY - screen.frame.maxY, width: screen.frame.width, height: 0)
-        return BarWindow.all().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX < bar.maxX && $0.frame.maxX > bar.minX && abs($0.frame.minY - bar.minY) < 1 }
+        guard let bar = menuBar.screen?.topDownFrame else { return false }
+        return WindowInfo.icons().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.minX < bar.maxX && $0.frame.maxX > bar.minX && abs($0.frame.minY - bar.minY) < 1 }
     }
 
     private func barMayBeBack() {
@@ -605,6 +597,8 @@ final class LayoutEngine: ObservableObject {
         return order.count
     }
 
+    private static let laptopWidthKey = "laptopBarWidth"
+
     /// How close to the notch macOS draws an icon. One a point closer isn't drawn at all.
     private static let notchGap: CGFloat = 20
 
@@ -621,17 +615,11 @@ final class LayoutEngine: ObservableObject {
         let rightBound = inBar.filter(\.isFixed).map(\.barMinX).min() ?? screen.frame.maxX
         // Icons macOS places itself (Live Activities, the mic dot) or wouldn't move take room too.
         let reserved = inBar.filter { (!$0.isMovable && !$0.isFixed || stuck.contains($0.key)) && $0.section == .shown }.reduce(0) { $0 + $1.barWidth }
-        publishRoom(rightBound - leftBound - reserved, screen: screen, rightBound: rightBound,
-                    reserved: reserved)
-    }
-
-    private static let laptopWidthKey = "laptopBarWidth"
-
-    /// Publishes the room on this screen and, on another display, the room
-    /// a MacBook's screen would have (the part right of its notch, minus the
-    /// same clock and Control Center).
-    private func publishRoom(_ room: CGFloat, screen: NSScreen, rightBound: CGFloat, reserved: CGFloat) {
+        let room = rightBound - leftBound - reserved
         if self.room != room { self.room = room }
+
+        // On another display, also the room a MacBook's screen would have (the
+        // part right of its notch, minus the same clock and Control Center).
         let defaults = UserDefaults.standard
         if let builtIn = NSScreen.screens.first(where: \.isBuiltIn) {
             defaults.set(Double(builtIn.frame.maxX - Self.leftBound(of: builtIn)), forKey: Self.laptopWidthKey)
@@ -707,13 +695,5 @@ final class LayoutEngine: ObservableObject {
                 MainActor.assumeIsolated { self?.triggered(after: 3) }
             }
         }
-    }
-}
-
-extension NSScreen {
-    /// A MacBook's own screen.
-    var isBuiltIn: Bool {
-        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-        return CGDisplayIsBuiltin(number.uint32Value) != 0
     }
 }
