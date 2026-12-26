@@ -7,15 +7,15 @@ import SwiftUI
 final class PerchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    /// Any click in the panel, before it's handled.
-    var onMouseDown: (() -> Void)?
+    /// Any click in the panel, before it's handled. True if this took care of it.
+    var onMouseDown: ((NSEvent) -> Bool)?
     private var resizeObserver: NSObjectProtocol?
     private var monitors: [Any] = []
 
     /// `reposition` runs whenever the content changes the panel's size.
     init(_ content: some View, reposition: @escaping @MainActor () -> Void) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 380, height: 40),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
         level = .popUpMenu
         backgroundColor = .clear
@@ -65,10 +65,8 @@ final class PerchPanel: NSPanel {
     /// click it. Make it key first so the very first click reaches the control.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            onMouseDown?()
-        }
-        if event.type == .leftMouseDown, !isKeyWindow {
-            makeKey()
+            if event.type == .leftMouseDown, !isKeyWindow { makeKey() }
+            if onMouseDown?(event) == true { return }
         }
         super.sendEvent(event)
     }

@@ -28,34 +28,31 @@ enum MenuBarGeometry {
     }
 
     /// Whether a point (screen coordinates, bottom-left origin) is empty menu
-    /// bar space: in the bar, but not on an app menu or any icon. Asks
-    /// Accessibility what's under the point; without permission, the answer is no.
-    /// Only the bar of the app that owns the menu bar counts, so the small gaps between icons don't.
+    /// bar space: in the bar, but not on an app menu or any icon. Without
+    /// Accessibility, the answer is no.
     @MainActor static func isEmptyMenuBarSpace(_ point: NSPoint) -> Bool {
         guard isInMenuBar(point), AXIsProcessTrusted(),
+              let screen = NSScreen.screens.first(where: { NSMouseInRect(point, $0.frame, false) }),
               // Not the front app: while Perch's own window is in front, the
               // menu bar still belongs to the app before it.
               let front = (NSWorkspace.shared.menuBarOwningApplication
                   ?? NSWorkspace.shared.frontmostApplication)?.processIdentifier else { return false }
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let spot = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
+        let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
+        if WindowInfo.visible().contains(where: { $0.layer == statusLevel && $0.frame.width < 2000 && $0.frame.contains(spot) }) { return false }
+        // Known ahead, so nothing has to be asked now. (Another display's menu bar can be another app's.)
+        let menus = menuWidths[front], distance = spot.x - screen.frame.minX
+        if let menus, menus.screenLeft == screen.frame.minX { return distance >= menus.width }
+
         var element: AXUIElement?
-        // Runs on every click; a busy app must not hold it up.
+        // A busy app must not hold up the click.
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, 0.1)
         defer { AXUIElementSetMessagingTimeout(systemWide, 0) } // it's for all of Perch
-        let error = AXUIElementCopyElementAtPosition(
-            systemWide, Float(point.x), Float(primaryHeight - point.y), &element
-        )
+        let error = AXUIElementCopyElementAtPosition(systemWide, Float(spot.x), Float(spot.y), &element)
         // T3 Code, for one, doesn't answer for over a second after a click up here.
-        // Its menus open within 0.1 s, so nothing there by now means empty space,
-        // unless it was still busy with the click before this one.
-        if error == .cannotComplete {
-            defer { learnMenus(of: front) }
-            let spot = CGPoint(x: point.x, y: primaryHeight - point.y)
-            let left = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }?.frame.minX ?? 0
-            return spot.x - left >= menuWidths[front] ?? 0 && !isMenuOpen()
-                && !WindowInfo.icons().contains { $0.isOnScreen && $0.frame.width < 2000 && $0.frame.contains(spot) }
-        }
+        // Its menus open within 0.1 s, so nothing there by now means empty space.
+        if error == .cannotComplete { return distance >= menus?.width ?? 0 && !isMenuOpen() }
         guard error == .success, let element else { return false }
         var role: CFTypeRef?
         var pid: pid_t = 0
@@ -64,14 +61,20 @@ enum MenuBarGeometry {
         return role as? String == kAXMenuBarRole as String && pid == front
     }
 
-    /// How far the menus of apps that didn't answer reach into the menu bar.
-    @MainActor private static var menuWidths: [pid_t: CGFloat] = [:]
+    /// How far each app's menus reach into the menu bar, and on which screen.
+    @MainActor private static var menuWidths: [pid_t: (screenLeft: CGFloat, width: CGFloat)] = [:]
 
-    @MainActor private static func learnMenus(of app: pid_t) {
+    /// Around a notch, they reach further.
+    @MainActor static func forgetMenus() { menuWidths = [:] }
+
+    /// Asks an app where its menus end, for the next click up there.
+    @MainActor static func learnMenus(of app: pid_t) {
         Task.detached {
-            guard let bar = AX.element(AXUIElementCreateApplication(app), kAXMenuBarAttribute), let left = AX.frame(of: bar)?.minX,
-                  let right = AX.elements(bar, kAXChildrenAttribute).compactMap(AX.frame).map(\.maxX).max() else { return }
-            await MainActor.run { menuWidths[app] = right - left }
+            let element = AXUIElementCreateApplication(app)
+            AXUIElementSetMessagingTimeout(element, 2)
+            guard let bar = AX.element(element, kAXMenuBarAttribute), let left = AX.frame(of: bar)?.minX,
+                  let right = AX.elements(bar, kAXChildrenAttribute).compactMap(AX.frame).map(\.maxX).max(), right > left else { return }
+            await MainActor.run { menuWidths[app] = (left, right - left) }
         }
     }
 
@@ -91,12 +94,12 @@ enum MenuBarGeometry {
     ///   one level below the menu bar, starting at the top of the screen),
     /// - a popover hanging from a menu bar icon.
     /// Overlay windows above level 1000 (dictation pills and the like) are ignored.
-    @MainActor static func isMenuOpen() -> Bool {
+    @MainActor static func isMenuOpen(besidesPerchs: Bool = false) -> Bool {
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         let bars = NSScreen.screens.map { (frame: $0.topDownFrame, height: menuBarHeight(for: $0)) }
         return WindowInfo.visible().contains { window in
             // Perch's own panels sit at menu level but aren't menus.
-            if ignoredWindowNumbers.contains(Int(window.id)) { return false }
+            if ignoredWindowNumbers.contains(Int(window.id)) || besidesPerchs && window.owner == getpid() { return false }
             if window.layer == menuLevel { return true }
             guard (1..<1000).contains(window.layer), !window.ownerName.isEmpty, !ignoredOwners.contains(window.ownerName),
                   // Menu bar icons themselves are exactly bar-height. Anything taller

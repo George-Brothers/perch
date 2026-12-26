@@ -132,24 +132,56 @@ final class LayoutEngine: ObservableObject {
         scheduleArrange(after: 0.02)
     }
 
-    /// Everything set to show, left to right as it is in the bar now. The
-    /// ones there's no room for are left of the divider, so they come first.
+    /// Everything set to show, left to right, in the order you gave it. Icons
+    /// that are new go by where they are.
     private func shownOrder(in items: [MenuBarItem]) -> [Spot] {
+        let bar = orderInBar(of: items)
+        return canLearnOrder ? bar : inYourOrder(bar)
+    }
+
+    /// The same, as they are in the bar now. The ones there's no room for are
+    /// left of the divider, so they come first.
+    private func orderInBar(of items: [MenuBarItem]) -> [Spot] {
         var spots: [(x: CGFloat, spot: Spot)] = items
             .filter { $0.isInMenuBar && $0.isMovable && preferences.priority(for: $0.key) == .shown }
             .map { ($0.frame.midX, .icon($0.key)) }
         if let perch = menuBar.perchFrame() { spots.append((perch.midX, .perch)) }
-        return unshuffled(spots.sorted { $0.x < $1.x }.map(\.spot))
+        return spots.sorted { $0.x < $1.x }.map(\.spot)
     }
 
-    /// Everything set to show, in the order it had when it last fit.
-    private var orderThatFit: [Spot] = (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).map { $0.isEmpty ? .perch : .icon($0) } {
+    /// The order you gave the icons, in Arrange or by ⌘-dragging them. Never just
+    /// what the bar shows: macOS shuffles icons when there's no room, and an app
+    /// that restarts can come back somewhere else.
+    private var yourOrder: [Spot] = (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).map { $0.isEmpty ? .perch : .icon($0) } {
         didSet {
-            guard orderThatFit != oldValue else { return }
-            UserDefaults.standard.set(orderThatFit.map { if case .icon(let key) = $0 { key } else { "" } }, forKey: Self.orderKey)
+            guard yourOrder != oldValue else { return }
+            UserDefaults.standard.set(yourOrder.map { if case .icon(let key) = $0 { key } else { "" } }, forKey: Self.orderKey)
         }
     }
     private static let orderKey = "shownOrder"
+
+    /// Keeps the place of icons that aren't in the bar now: right of the one they were right of.
+    private func remember(_ order: [Spot]) {
+        var order = order
+        for (index, spot) in yourOrder.enumerated() where !order.contains(spot) {
+            let left = yourOrder[..<index].last
+            order.insert(spot, at: left.flatMap(order.firstIndex).map { $0 + 1 } ?? 0)
+        }
+        yourOrder = order
+    }
+
+    /// You ⌘-dragged something in the menu bar, so the order there may be a new one of yours.
+    private var hasDragged = false
+    private var canLearnOrder: Bool { hasDragged && !isOverfull && !PointerGuard.isButtonDown }
+
+    func userDragged() {
+        hasDragged = true
+        Task {
+            await IconMover.waitForButtons()
+            try? await Task.sleep(for: .seconds(1)) // macOS slides it into place
+            refresh()
+        }
+    }
 
     /// More icons are right of the divider than there's room for. Something Perch
     /// can't see yet may take room too (macOS's recording sign), so also look for
@@ -161,12 +193,9 @@ final class LayoutEngine: ObservableObject {
             || shown.contains { $0.barMinX < Self.leftBound(of: screen) }
     }
 
-    /// macOS doesn't draw icons there's no room for, and shuffles the rest until
-    /// they fit. Until then, go by the order you had.
-    private func unshuffled(_ spots: [Spot]) -> [Spot] {
-        guard isOverfull else { return spots }
+    private func inYourOrder(_ spots: [Spot]) -> [Spot] {
         let present = Set(spots)
-        var known = orderThatFit.filter(present.contains)
+        var known = yourOrder.filter(present.contains)
         let isKnown = Set(known)
         return spots.map { isKnown.contains($0) ? known.removeFirst() : $0 }
     }
@@ -251,12 +280,12 @@ final class LayoutEngine: ObservableObject {
 
     @discardableResult
     private func scan() async -> [MenuBarItem] {
-        permissions.refresh()
+        permissions.refreshAccessibility()
         guard permissions.hasAccessibility else {
             items = []
             return []
         }
-        let found = await MenuBarScanner.scan()
+        let found = await MenuBarScanner.scan(known: items)
         // The divider's right edge is where hidden icons end, stretched or not.
         let edge = menuBar.dividerFrame()?.maxX
         scannedEdge = edge
@@ -275,7 +304,8 @@ final class LayoutEngine: ObservableObject {
         perchWidth = perchBarWidth
         hasScanned = true
         measureRoom()
-        if !isOverfull { orderThatFit = shownOrder(in: items) }
+        remember(shownOrder(in: items))
+        if canLearnOrder { hasDragged = false }
         return items
     }
 
@@ -395,6 +425,7 @@ final class LayoutEngine: ObservableObject {
             let time = Int(Date().timeIntervalSince(started) * 1000)
             log.notice("made \(total, privacy: .public) moves in \(time, privacy: .public) ms; \(missed.count, privacy: .public) didn't land")
         }
+        if asked, missed.isEmpty { remember(order) } else if asked, !isOverfull { remember(orderInBar(of: items)) }
         giveUp(on: missed, asked: asked)
         if asked, notice == nil {
             let pushed = items.filter { isWaitingForRoom($0) && !overflowBefore.contains($0.key) }.map(\.displayName)
@@ -472,7 +503,9 @@ final class LayoutEngine: ObservableObject {
         if let perch = menuBar.perchFrame() { placed.append((perch.midX, .perch)) }
         placed.sort { $0.x < $1.x }
         let left = placed.filter { $0.x < divider.maxX }.map(\.spot)
-        let right = unshuffled(placed.filter { $0.x >= divider.maxX }.map(\.spot))
+        var right = placed.filter { $0.x >= divider.maxX }.map(\.spot)
+        // macOS doesn't draw icons there's no room for, and shuffles the rest until they fit.
+        if isOverfull { right = inYourOrder(right) }
 
         // Icons that appeared since then go at the left end, where macOS puts new ones.
         let present = Set(placed.map(\.spot))
@@ -494,13 +527,13 @@ final class LayoutEngine: ObservableObject {
         )
     }
 
-    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim) async -> Bool {
+    private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim, settling: useconds_t = 20_000) async -> Bool {
         // Frames as they are now: the move before this one shifted them.
         guard let icon = await currentFrame(of: move.item) else { return false }
         let target = if let before = move.before { await currentFrame(of: before) } else { await fixedFrame() }
         guard let target else { return false }
         return await Task.detached(priority: .userInitiated) {
-            IconMover.move(icon, leftOf: target, aim: aim)
+            IconMover.move(icon, leftOf: target, aim: aim, settling: settling)
         }.value
     }
 
@@ -530,7 +563,7 @@ final class LayoutEngine: ObservableObject {
             await IconMover.waitForButtons()
             guard canGoOn else { break }
             menuBar.barWillChange()
-            _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim)
+            _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim, settling: 6_000)
             if let x = await currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
         }
         putBack()
@@ -638,6 +671,7 @@ final class LayoutEngine: ObservableObject {
         // A Live Activity came or went, or an icon changed width. Wait for it
         // to finish animating; a pass that changes nothing moves nothing.
         menuBar.onBarChange = { [weak self] in self?.triggered(after: 1.5) }
+        menuBar.onDrag = { [weak self] in self?.userDragged() }
 
         // Accessibility granted after launch: list the icons and arrange them.
         permissions.$hasAccessibility
@@ -655,6 +689,7 @@ final class LayoutEngine: ObservableObject {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                MenuBarGeometry.forgetMenus()
                 self?.triggered(after: 1.5)
             }
         })

@@ -33,9 +33,14 @@ final class Permissions: ObservableObject {
         })
     }
 
-    func refresh() {
+    func refreshAccessibility() {
         let trusted = AXIsProcessTrusted()
         if trusted != hasAccessibility { hasAccessibility = trusted }
+    }
+
+    /// Screen Recording too. Asking about that one takes 6 ms, so not on a click.
+    func refresh() {
+        refreshAccessibility()
         let recording = CGPreflightScreenCaptureAccess()
         if recording != hasScreenRecording { hasScreenRecording = recording }
     }

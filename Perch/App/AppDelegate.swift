@@ -148,6 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
 
+        menuBar.closePanels = { [weak self] in self?.closePanels(except: nil) }
+        engine.$hasScanned.filter { $0 }.first().receive(on: DispatchQueue.main).sink { _ in drawer.prepare() }.store(in: &cancellables)
+
         // Every icon is a Spotlight result; picking one opens its menu.
         spotlight = SpotlightIndex(engine: engine)
 
