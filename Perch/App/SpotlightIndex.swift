@@ -26,8 +26,8 @@ final class SpotlightIndex {
     }
 
     private func update(_ items: [MenuBarItem]) {
-        // Live Activities come and go by themselves; leave them out.
-        let icons = items.filter { $0.section != .notShowing && !$0.isLiveActivity }
+        // Live Activities and the recording sign come and go by themselves; leave them out.
+        let icons = items.filter { $0.section != .notShowing && !$0.isLiveActivity && !$0.isRecordingSign }
         // An empty list means Perch can't see the bar (no Accessibility yet).
         guard !icons.isEmpty else { return }
         var current: [String: String] = [:]

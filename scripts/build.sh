@@ -12,7 +12,7 @@ cp -R build/DerivedData/Build/Products/Release/Perch.app build/
 # Sign with the local certificate if it exists (see scripts/make-signing-cert.sh),
 # so macOS keeps Perch's Accessibility permission across rebuilds.
 if security find-certificate -c "Perch Local Signing" >/dev/null 2>&1; then
-  codesign --force --deep --options runtime -s "Perch Local Signing" build/Perch.app 2>/dev/null
+  codesign --force --deep --options runtime -s "Perch Local Signing" build/Perch.app
   echo "Signed with Perch Local Signing"
 fi
 echo "Built build/Perch.app"
@@ -20,7 +20,8 @@ echo "Built build/Perch.app"
 if [[ "${1:-}" == "--install" ]]; then
   # Quitting lets a move under way finish; killing Perch then could cost you the icon.
   osascript -e 'if application id "com.georgebrothers.perch" is running then quit application id "com.georgebrothers.perch"' || true
-  for _ in {1..40}; do pgrep -x Perch >/dev/null || break; sleep 0.1; done
+  # It takes up to five seconds over that.
+  for _ in {1..80}; do pgrep -x Perch >/dev/null || break; sleep 0.1; done
   pkill -x Perch 2>/dev/null || true
   rm -rf /Applications/Perch.app
   cp -R build/Perch.app /Applications/

@@ -12,6 +12,9 @@ enum MenuBarScanner {
         let pid: pid_t
         let bundleID: String?
         let name: String
+        /// What its icons are saved under. Never the process number: that's a new
+        /// one every time the app opens.
+        let saveName: String
     }
 
     /// Call on the main thread. The Accessibility work runs on background threads.
@@ -20,36 +23,73 @@ enum MenuBarScanner {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let apps = NSWorkspace.shared.runningApplications
             .filter { $0.processIdentifier != ownPID }
-            .map { AppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "App") }
+            .map { app in
+                let name = app.localizedName ?? "App"
+                return AppInfo(pid: app.processIdentifier, bundleID: app.bundleIdentifier, name: name,
+                               saveName: app.bundleIdentifier ?? app.executableURL?.lastPathComponent ?? name)
+            }
 
         return await Task.detached(priority: .userInitiated) {
-            // Perch's stretched divider spans thousands of points; an icon
-            // that's turned off could seem to be inside it.
-            let barWindows = WindowInfo.icons().filter { $0.frame.width < 2000 }
             let lock = NSLock()
             var found: [MenuBarItem] = []
             DispatchQueue.concurrentPerform(iterations: apps.count) { index in
-                let items = items(for: apps[index], barWindows: barWindows) ?? known.filter { $0.pid == apps[index].pid }
+                let items = items(for: apps[index]) ?? known.filter { $0.pid == apps[index].pid }
                 guard !items.isEmpty else { return }
                 lock.lock()
                 found.append(contentsOf: items)
                 lock.unlock()
             }
-            // Separate apps can share a bundle ID (every Python app does), and an
-            // icon's name must be its own. The first one opened keeps the plain one.
-            var seen: [String: Int] = [:]
-            return found.sorted { $0.pid < $1.pid }.map { item in
-                seen[item.id, default: 0] += 1
-                guard let count = seen[item.id], count > 1 else { return item }
-                var item = item
-                item.id += "#app\(count)"
-                return item
-            }.sorted { $0.frame.minX < $1.frame.minX }
+            return placed(numbered(found), known: known).sorted { $0.frame.minX < $1.frame.minX }
         }.value
     }
 
+    /// Separate apps can share a bundle ID (every Python app does), and an icon's
+    /// name must be its own. The first one opened keeps the plain one. Always from
+    /// `baseID`: an icon kept from the last scan may have a number already.
+    static func numbered(_ items: [MenuBarItem]) -> [MenuBarItem] {
+        var seen: [String: Int] = [:]
+        return items.sorted { $0.pid < $1.pid }.map { item in
+            var item = item
+            let count = seen[item.baseID, default: 0] + 1
+            seen[item.baseID] = count
+            item.id = count > 1 ? "\(item.baseID)#app\(count)" : item.baseID
+            return item
+        }
+    }
+
+    /// Puts each icon in its window (see `WindowMatch`). Looks again, for half a
+    /// second at most, if a new icon's can't be told yet.
+    private static func placed(_ items: [MenuBarItem], known: [MenuBarItem]) -> [MenuBarItem] {
+        var items = items
+        let before = items.map { item in known.first { $0.pid == item.pid && $0.baseID == item.baseID } }
+        for attempt in 0..<4 {
+            if attempt > 0 {
+                usleep(150_000)
+                for index in items.indices { items[index].frame = AX.frame(of: items[index].element) ?? items[index].frame }
+            }
+            // Perch's stretched divider spans thousands of points; an icon
+            // that's turned off could seem to be inside it.
+            let windows = WindowInfo.icons().filter { $0.frame.width < 2000 }
+            let icons = zip(items, before).map { item, last in
+                WindowMatch.Icon(frame: item.frame, known: last?.windowID, wasOff: last.map { $0.windowID == nil } ?? false)
+            }
+            let match = WindowMatch.windows(for: icons, among: windows)
+            for (index, window) in match.found.enumerated() {
+                items[index].windowID = window?.id
+                items[index].window = window?.frame
+                // An icon is centered in its window, so this is where it really is.
+                if let window, abs(window.frame.midX - items[index].frame.midX) > 8 {
+                    items[index].frame.origin.x = window.frame.midX - items[index].frame.width / 2
+                    items[index].frame.origin.y = window.frame.midY - items[index].frame.height / 2
+                }
+            }
+            if match.isSure { break }
+        }
+        return items
+    }
+
     /// Nil if the app doesn't answer.
-    private static func items(for app: AppInfo, barWindows: [WindowInfo]) -> [MenuBarItem]? {
+    private static func items(for app: AppInfo) -> [MenuBarItem]? {
         let appElement = AXUIElementCreateApplication(app.pid)
         // A hung app must not stall the scan.
         AXUIElementSetMessagingTimeout(appElement, 0.25)
@@ -75,19 +115,19 @@ enum MenuBarScanner {
             }
             let label = AX.string(child, kAXDescriptionAttribute) ?? AX.string(child, kAXTitleAttribute)
             // Two items can share an identifier (two Live Activities from one app).
-            var id = "\(app.bundleID ?? String(app.pid))#\(identifier ?? String(index))"
+            var id = "\(app.saveName)#\(identifier ?? String(index))"
             if result.contains(where: { $0.id == id }) { id += "#\(index)" }
 
             result.append(MenuBarItem(
                 id: id,
+                baseID: id,
                 element: child,
                 pid: app.pid,
                 bundleID: app.bundleID,
                 appName: app.name,
                 identifier: identifier,
                 label: label,
-                frame: frame,
-                window: WindowInfo.holding(frame, among: barWindows)?.frame
+                frame: frame
             ))
         }
         return result
