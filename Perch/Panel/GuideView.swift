@@ -320,11 +320,17 @@ extension PerchPage {
 struct LoginToggle: View {
     @State private var on = LaunchAtLogin.isEnabled || LaunchAtLogin.needsApproval
     @State private var needsApproval = LaunchAtLogin.needsApproval
+    @State private var error: String?
 
     var body: some View {
         HStack(spacing: 10) {
             Toggle("", isOn: Binding(get: { on }, set: { value in
-                try? LaunchAtLogin.setEnabled(value)
+                do {
+                    try LaunchAtLogin.setEnabled(value)
+                    error = nil
+                } catch {
+                    self.error = "Couldn't change this: \(error.localizedDescription)"
+                }
                 refresh()
             }))
             .labelsHidden()
@@ -334,6 +340,8 @@ struct LoginToggle: View {
                 // macOS wants your OK in Login Items first.
                 Button("Allow in Login Items…") { LaunchAtLogin.openLoginItemsSettings() }
                     .controlSize(.small)
+            } else if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear(perform: refresh)
