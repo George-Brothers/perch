@@ -19,7 +19,7 @@ A light menu bar manager for macOS. Perch hides the menu bar icons you don't nee
 - **Tighter spacing.** A slider fits more icons in the same bar.
 - **Launch at login.**
 
-Perch uses about 15 MB of memory and no CPU while idle. It reacts to events and never polls. It needs Accessibility to see and open icons; Screen Recording only for exact pictures.
+Perch uses about 25 MB of memory and no CPU while idle. It reacts to events and never polls. It needs Accessibility to see and open icons; Screen Recording only for exact pictures.
 
 ## Using it
 
@@ -45,6 +45,8 @@ Requires macOS 26 and Xcode 26. There's no download yet: build it from source.
 ./scripts/build.sh              # builds build/Perch.app
 ./scripts/build.sh --install    # also copies it to /Applications and opens it
 ```
+
+To run the tests, which never touch your menu bar: `xcodebuild test -project Perch.xcodeproj -scheme Perch`.
 
 Or open `Perch.xcodeproj` and press Run. Without the signing certificate, builds are ad-hoc signed and macOS asks for Accessibility again after each rebuild.
 

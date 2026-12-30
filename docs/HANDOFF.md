@@ -1,7 +1,7 @@
 # Perch handoff (2026-12-29)
 
 ## Goal
-"What macOS should be": a small, crisp menu bar manager that improves the bar without taking from it. Light (idle ~0% CPU, ~15 MB), event-driven, no surprise permissions. Spec: docs/FEATURES.md. MIT, github.com/George-Brothers/perch.
+"What macOS should be": a small, crisp menu bar manager that improves the bar without taking from it. Light (idle ~0% CPU, ~25 MB: `footprint` read 23 to 29 MB on 2026-12-29), event-driven, no surprise permissions. Spec: docs/FEATURES.md. MIT, github.com/George-Brothers/perch.
 
 ## PR stack (each on the one before)
 1. #1 `perch-app-shell` → main: status items, divider trick, settings, launch at login.
