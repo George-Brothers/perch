@@ -107,8 +107,9 @@ final class IconImages: ObservableObject {
         let widths = Dictionary(items.map { ($0.key, $0.frame.width) }, uniquingKeysWith: { a, _ in a })
         for item in items {
             let mid = CGPoint(x: item.frame.midX, y: item.frame.midY)
-            let match = barWindows
-                .filter { $0.isOnScreen && $0.frame.insetBy(dx: -1, dy: -1).contains(mid) }
+            // By its number if that's known: where the icon says it is can be out of date.
+            let match = item.windowID.flatMap { id in barWindows.first { $0.windowID == id && $0.isOnScreen } } ?? barWindows
+                .filter { item.windowID == nil && $0.isOnScreen && $0.frame.insetBy(dx: -1, dy: -1).contains(mid) }
                 .min { $0.frame.width < $1.frame.width }
             if let match { jobs.append((item.key, match)) }
         }

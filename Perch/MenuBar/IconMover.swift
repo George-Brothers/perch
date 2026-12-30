@@ -38,14 +38,30 @@ enum IconMover {
         return mark == .perch || mark == .click
     }
 
-    /// Drops the icon whose frame is `icon` directly left of the one at
-    /// `target`. Call off the main thread; it takes about a tenth of a second.
-    /// False if there was nothing to move. The caller checks where it landed.
-    static func move(_ icon: CGRect, leftOf target: CGRect, aim: Aim, settling: useconds_t = 20_000) -> Bool {
+    /// Something in the menu bar to move, or to drop an icon next to.
+    enum Place: @unchecked Sendable {
+        case icon(MenuBarItem.Handle)
+        /// Perch's own items: where they are.
+        case frame(CGRect)
+
+        /// Its window. An icon's goes by number: its app can go on reporting an
+        /// old spot for it, and by now another icon may be there.
+        func window(among windows: [WindowInfo]) -> WindowInfo? {
+            switch self {
+            case .frame(let frame): return WindowInfo.holding(frame, among: windows)
+            case .icon(let icon): return windows.first { $0.id == icon.window }
+            }
+        }
+    }
+
+    /// Drops `icon` directly left of `target`. Call off the main thread; it
+    /// takes about a tenth of a second. False if there was nothing to move. The
+    /// caller checks where it landed.
+    static func move(_ icon: Place, leftOf target: Place, aim: Aim, settling: useconds_t = 20_000) -> Bool {
         // Before any waiting: by then another icon could be where this one was.
         let windows = WindowInfo.icons()
-        guard let moving = WindowInfo.holding(icon, among: windows), moving.frame.width < 2000, // never the divider
-              let anchor = WindowInfo.holding(target, among: windows), moving.id != anchor.id else {
+        guard let moving = icon.window(among: windows), moving.frame.width < 2000, // never the divider
+              let anchor = target.window(among: windows), moving.id != anchor.id else {
             log.notice("no window for the icon or its target")
             return false
         }
@@ -127,15 +143,15 @@ enum IconMover {
         }
     }
 
-    /// Clicks the icon at the frame `icon` returns, hidden or not, addressed to its
-    /// window the same way. The pointer doesn't move. Unlike an Accessibility
-    /// press, every app answers it. False if the icon has no window.
+    /// Clicks an icon, hidden or not, addressed to its window the same way. The
+    /// pointer doesn't move. Unlike an Accessibility press, every app answers it.
+    /// False if the icon has no window.
     @discardableResult
-    static func click(_ icon: () -> CGRect?) -> Bool {
+    static func click(_ icon: MenuBarItem.Handle) -> Bool {
         turn.lock()
         defer { turn.unlock() }
         // Asked for only now: a move may just have shifted it.
-        guard let frame = icon(), let window = WindowInfo.holding(frame, among: WindowInfo.icons()),
+        guard let window = Place.icon(icon).window(among: WindowInfo.icons()),
               let source = PointerGuard.source(),
               let pointer = CGEvent(source: nil)?.location,
               let down = event(.leftMouseDown, at: pointer, on: window, from: source),

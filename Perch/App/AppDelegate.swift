@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // The reveal also starts the usual capture; let it finish first.
                     await images.waitUntilIdle()
                     if menuBar.isRevealed { menuBar.collapse() }
+                    // Passes due meanwhile were skipped.
+                    engine.scheduleArrange()
                 }
             }
             .store(in: &cancellables)

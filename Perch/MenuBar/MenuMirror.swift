@@ -76,7 +76,8 @@ enum MenuMirror {
             readAhead(item)
         }
         let entries = await ahead?.entries.value
-        ahead = nil
+        // Unless you've gone on to another icon: that one's reading stays.
+        if ahead?.icon == Icon(item) { ahead = nil }
         guard stillWanted() else { return .dismissed }
         let result = if let entries { Result.menu(entries) } else { await click(item, at: point) }
         switch result {
@@ -166,16 +167,17 @@ enum MenuMirror {
 
     private static func click(_ item: MenuBarItem, at point: NSPoint) async -> Result {
         await IconMover.waitForButtons()
-        let element = item.element, pid = item.pid, screens = NSScreen.topDownFrames
+        let icon = item.handle, pid = item.pid, screens = NSScreen.topDownFrames
         let origin = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
         return await Task.detached(priority: .userInitiated) {
-            openOffScreen(element, pid: pid, panelOrigin: origin, screens: screens)
+            openOffScreen(icon, pid: pid, panelOrigin: origin, screens: screens)
         }.value
     }
 
     /// Clicks the hidden icon and sees what opens.
-    private nonisolated static func openOffScreen(_ element: AXUIElement, pid: pid_t, panelOrigin: CGPoint,
+    private nonisolated static func openOffScreen(_ icon: MenuBarItem.Handle, pid: pid_t, panelOrigin: CGPoint,
                                                   screens: [CGRect]) -> Result {
+        let element = icon.element
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
         AXUIElementSetMessagingTimeout(element, 0.3)
@@ -185,7 +187,7 @@ enum MenuMirror {
         let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let offScreenBefore = windowsOffScreen(of: pid, screens: screens)
         var offScreenSince: Date?
-        ItemOpener.press(element)
+        ItemOpener.press(icon)
 
         // Menus are up within a few hundredths of a second; a window can take a second or more.
         let started = Date()
@@ -193,7 +195,7 @@ enum MenuMirror {
             if let menu = menu(of: element) {
                 let items = try? rows(of: menu)
                 _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-                closeLeftovers(of: element, pid: pid, besides: offScreenBefore, screens: screens, isClosing: true)
+                closeLeftovers(of: icon, pid: pid, besides: offScreenBefore, screens: screens, isClosing: true)
                 guard let items else { return .stalled }
                 let entries = entries(items, path: [], titles: [], levels: [])
                 return isReadable(entries) ? .menu(entries) : .unreadable
@@ -230,7 +232,7 @@ enum MenuMirror {
                 let since = offScreenSince ?? Date()
                 offScreenSince = since
                 if Date().timeIntervalSince(since) > 0.3 {
-                    closeLeftovers(of: element, pid: pid, besides: offScreenBefore, screens: screens)
+                    closeLeftovers(of: icon, pid: pid, besides: offScreenBefore, screens: screens)
                     return .unreadable
                 }
             }
@@ -241,7 +243,7 @@ enum MenuMirror {
 
     /// Makes sure what opened off screen closes: a menu left open there can't
     /// be seen, and would keep icons from moving.
-    private nonisolated static func closeLeftovers(of element: AXUIElement, pid: pid_t, besides before: Set<CGWindowID>, screens: [CGRect], isClosing: Bool = false) {
+    private nonisolated static func closeLeftovers(of icon: MenuBarItem.Handle, pid: pid_t, besides before: Set<CGWindowID>, screens: [CGRect], isClosing: Bool = false) {
         func isOpen() -> Bool { !windowsOffScreen(of: pid, screens: screens).subtracting(before).isEmpty }
         func waitUntilClosed() -> Bool {
             for _ in 0..<80 {
@@ -251,7 +253,7 @@ enum MenuMirror {
             return !isOpen()
         }
         if isClosing ? waitUntilClosed() : !isOpen() { return }
-        ItemOpener.press(element)
+        ItemOpener.press(icon)
         _ = waitUntilClosed()
     }
 
@@ -405,9 +407,9 @@ enum MenuMirror {
         @objc func pick(_ sender: NSMenuItem) {
             guard let entry = (sender.representedObject as? Pick)?.entry else { return }
             picked = true
-            let element = item.element, pid = item.pid, screens = NSScreen.topDownFrames
+            let icon = item.handle, pid = item.pid, screens = NSScreen.topDownFrames
             Task.detached(priority: .userInitiated) {
-                MenuMirror.press(entry, in: element, pid: pid, screens: screens)
+                MenuMirror.press(entry, in: icon, pid: pid, screens: screens)
             }
         }
     }
@@ -419,12 +421,13 @@ enum MenuMirror {
 
     /// Presses the item `entry` copied: in the closed menu, or if the app only
     /// makes one when clicked, off screen in the open one.
-    private nonisolated static func press(_ entry: Entry, in element: AXUIElement, pid: pid_t, screens: [CGRect]) {
+    private nonisolated static func press(_ entry: Entry, in icon: MenuBarItem.Handle, pid: pid_t, screens: [CGRect]) {
+        let element = icon.element
         AXUIElementSetMessagingTimeout(element, 0.3)
         var menu = menu(of: element)
         if menu == nil {
             let before = windowsOffScreen(of: pid, screens: screens)
-            ItemOpener.press(element)
+            ItemOpener.press(icon)
             let started = Date()
             while menu == nil, Date().timeIntervalSince(started) < 1.8 {
                 usleep(5_000)
@@ -432,7 +435,7 @@ enum MenuMirror {
             }
             if menu == nil {
                 log.error("the menu didn't open again")
-                return closeLeftovers(of: element, pid: pid, besides: before, screens: screens)
+                return closeLeftovers(of: icon, pid: pid, besides: before, screens: screens)
             }
         }
         guard let top = menu else { return }

@@ -39,7 +39,11 @@ enum MenuBarGeometry {
                   ?? NSWorkspace.shared.frontmostApplication)?.processIdentifier else { return false }
         let spot = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
         let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
-        if WindowInfo.visible().contains(where: { $0.layer == statusLevel && $0.frame.width < 2000 && $0.frame.contains(spot) }) { return false }
+        let icons = WindowInfo.visible().filter { $0.layer == statusLevel && $0.frame.width < 2000 }
+        if icons.contains(where: { $0.frame.contains(spot) }) { return false }
+        // No clock up there: the bar is out of view, and this is the top of a full-screen app.
+        let bar = screen.topDownFrame
+        guard icons.contains(where: { abs($0.frame.minY - bar.minY) < 1 && bar.minX <= $0.frame.midX && $0.frame.midX < bar.maxX }) else { return false }
         // Known ahead, so nothing has to be asked now. (Another display's menu bar can be another app's.)
         let menus = menuWidths[front], distance = spot.x - screen.frame.minX
         if let menus, menus.screenLeft == screen.frame.minX { return distance >= menus.width }
@@ -85,6 +89,9 @@ enum MenuBarGeometry {
     /// Perch's own panels (drawer, Arrange) sit at menu level but aren't menus.
     @MainActor static var ignoredWindowNumbers: Set<Int> = []
 
+    /// Processes with an icon in the menu bar, as of the last scan. Nil: none yet.
+    @MainActor static var iconOwners: Set<pid_t>?
+
     /// Whether any app has a menu or menu bar panel open right now.
     /// Reads window levels and sizes only, so it needs no Screen Recording permission.
     ///
@@ -92,16 +99,20 @@ enum MenuBarGeometry {
     /// - a regular menu (pop-up menu level),
     /// - a Control Center panel such as Wi-Fi or Bluetooth (macOS 26 shows these
     ///   one level below the menu bar, starting at the top of the screen),
-    /// - a popover hanging from a menu bar icon.
+    /// - a popover hanging from a menu bar icon. One that's no higher than a
+    ///   window kept on top counts only if its app has an icon up there: else
+    ///   it's a window you put against the menu bar.
     /// Overlay windows above level 1000 (dictation pills and the like) are ignored.
     @MainActor static func isMenuOpen(besidesPerchs: Bool = false) -> Bool {
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let floatingLevel = Int(CGWindowLevelForKey(.floatingWindow))
         let bars = NSScreen.screens.map { (frame: $0.topDownFrame, height: menuBarHeight(for: $0)) }
         return WindowInfo.visible().contains { window in
             // Perch's own panels sit at menu level but aren't menus.
             if ignoredWindowNumbers.contains(Int(window.id)) || besidesPerchs && window.owner == getpid() { return false }
             if window.layer == menuLevel { return true }
             guard (1..<1000).contains(window.layer), !window.ownerName.isEmpty, !ignoredOwners.contains(window.ownerName),
+                  window.layer > floatingLevel || iconOwners?.contains(window.owner) ?? true,
                   // Menu bar icons themselves are exactly bar-height. Anything taller
                   // that starts at or just under the menu bar is a panel hanging from it.
                   let bar = bars.first(where: { $0.frame.contains(CGPoint(x: window.frame.midX, y: window.frame.minY)) })

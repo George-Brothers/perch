@@ -142,6 +142,8 @@ final class Preferences: ObservableObject {
             defaults.set(order, forKey: Key.hiddenOrder)
             defaults.set(true, forKey: Key.movesDirectly)
         }
+        hidden = hidden.filter { !MenuBarItem.isProcessNumber($0.key) }
+        order.removeAll(where: MenuBarItem.isProcessNumber)
         priorities = hidden
         drawerEnabled = defaults.bool(forKey: Key.drawerEnabled)
         hiddenOrder = order

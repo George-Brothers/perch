@@ -152,7 +152,8 @@ final class LayoutEngine: ObservableObject {
     /// The order you gave the icons, in Arrange or by ⌘-dragging them. Never just
     /// what the bar shows: macOS shuffles icons when there's no room, and an app
     /// that restarts can come back somewhere else.
-    private var yourOrder: [Spot] = (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).map { $0.isEmpty ? .perch : .icon($0) } {
+    private var yourOrder: [Spot] = (UserDefaults.standard.stringArray(forKey: orderKey) ?? [])
+        .filter { !MenuBarItem.isProcessNumber($0) }.map { $0.isEmpty ? .perch : .icon($0) } {
         didSet {
             guard yourOrder != oldValue else { return }
             UserDefaults.standard.set(yourOrder.map { if case .icon(let key) = $0 { key } else { "" } }, forKey: Self.orderKey)
@@ -266,7 +267,7 @@ final class LayoutEngine: ObservableObject {
     func refresh() {
         // A pass in progress publishes its own scan.
         guard !isArranging else { return }
-        Task { await scan() }
+        Task { if !isArranging { await scan() } }
         barMayBeBack()
     }
 
@@ -274,6 +275,16 @@ final class LayoutEngine: ObservableObject {
     func rescan() async -> [MenuBarItem] {
         isArranging ? items : await scan()
     }
+
+    /// Counts scans as they start, and the latest one that's been used. Two can
+    /// overlap, and the older one must not replace what the newer one found.
+    private var scansStarted = 0
+    private var scanUsed = 0
+
+    /// When macOS's recording sign came up, if it's there. A screenshot brings it
+    /// up for about three seconds, which isn't worth moving icons out and back for.
+    private var signSince: Date?
+    private static let signGrace: TimeInterval = 5
 
     /// The divider's right edge at the last scan.
     private var scannedEdge: CGFloat?
@@ -285,10 +296,16 @@ final class LayoutEngine: ObservableObject {
             items = []
             return []
         }
+        scansStarted += 1
+        let number = scansStarted
         let found = await MenuBarScanner.scan(known: items)
+        guard number > scanUsed else { return items }
+        scanUsed = number
         // The divider's right edge is where hidden icons end, stretched or not.
         let edge = menuBar.dividerFrame()?.maxX
         scannedEdge = edge
+        MenuBarGeometry.iconOwners = Set(found.map(\.pid))
+        if !found.contains(where: { $0.isRecordingSign && $0.isInMenuBar }) { signSince = nil } else if signSince == nil { signSince = Date() }
         items = found.map { item in
             var item = item
             if !item.isInMenuBar {
@@ -345,6 +362,7 @@ final class LayoutEngine: ObservableObject {
         }
         guard permissions.hasAccessibility else {
             queued = nil
+            placed = []
             return
         }
         // Everything is out for a moment (to picture the icons, say).
@@ -398,6 +416,10 @@ final class LayoutEngine: ObservableObject {
             let moves = neededMoves(for: order)
             log.debug("\(aim.rawValue, privacy: .public): \(moves.count, privacy: .public) to move, divider at \(Int(self.menuBar.dividerFrame()?.maxX ?? -1), privacy: .public)")
             guard !moves.isEmpty else { break }
+            if !asked, total == 0, let signSince, case let left = Self.signGrace + signSince.timeIntervalSinceNow, left > 0 {
+                scheduleArrange(after: left + 0.1)
+                return
+            }
             for move in moves {
                 await IconMover.waitForButtons()
                 // You dropped another one, opened a menu or got back to work: start over with what's true now.
@@ -528,10 +550,8 @@ final class LayoutEngine: ObservableObject {
     }
 
     private func perform(_ move: BarOrder.Move<Post>, aim: IconMover.Aim, settling: useconds_t = 20_000) async -> Bool {
-        // Frames as they are now: the move before this one shifted them.
-        guard let icon = await currentFrame(of: move.item) else { return false }
-        let target = if let before = move.before { await currentFrame(of: before) } else { await fixedFrame() }
-        guard let target else { return false }
+        guard let icon = location(of: move.item),
+              let target = if let before = move.before { location(of: before) } else { fixedIcon } else { return false }
         return await Task.detached(priority: .userInitiated) {
             IconMover.move(icon, leftOf: target, aim: aim, settling: settling)
         }.value
@@ -564,7 +584,9 @@ final class LayoutEngine: ObservableObject {
             guard canGoOn else { break }
             menuBar.barWillChange()
             _ = await perform(.init(item: .spot(.icon(item.key)), before: before), aim: aim, settling: 6_000)
-            if let x = await currentFrame(of: .spot(.icon(item.key)))?.midX, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
+            let icon = location(of: .spot(.icon(item.key)))
+            let x = await Task.detached(priority: .userInitiated) { icon?.window(among: WindowInfo.icons())?.frame.midX }.value
+            if let x, let edge = menuBar.dividerFrame()?.maxX, x > edge { return true }
         }
         putBack()
         return false
@@ -577,23 +599,19 @@ final class LayoutEngine: ObservableObject {
         scheduleArrange(after: 0.1)
     }
 
-    /// Asks the icon's app, off the main thread: a busy app must not hold up Perch.
-    private func currentFrame(of post: Post) async -> CGRect? {
+    /// Something in the bar, for `IconMover` to find the moment it's needed: the
+    /// move before this one shifted it.
+    private func location(of post: Post) -> IconMover.Place? {
         switch post {
-        case .divider: menuBar.dividerFrame()
-        case .spot(.perch): menuBar.perchFrame()
-        case .spot(.icon(let key)): await frames(of: items.filter { $0.key == key }).first
+        case .divider: menuBar.dividerFrame().map(IconMover.Place.frame)
+        case .spot(.perch): menuBar.perchFrame().map(IconMover.Place.frame)
+        case .spot(.icon(let key)): items.first { $0.key == key }.map { .icon($0.handle) }
         }
     }
 
     /// The first icon macOS keeps at the right end: Control Center or the clock.
-    private func fixedFrame() async -> CGRect? {
-        await frames(of: items.filter { $0.isFixed && $0.isInMenuBar && $0.section == .shown }).min { $0.minX < $1.minX }
-    }
-
-    private func frames(of items: [MenuBarItem]) async -> [CGRect] {
-        let elements = items.map(\.element)
-        return await Task.detached(priority: .userInitiated) { elements.compactMap(AX.frame) }.value
+    private var fixedIcon: IconMover.Place? {
+        items.filter { $0.isFixed && $0.isInMenuBar && $0.section == .shown }.min { $0.barMinX < $1.barMinX }.map { .icon($0.handle) }
     }
 
     // MARK: - What fits

@@ -13,7 +13,7 @@ enum BarOrder {
     /// a time, right to left, each next to one that's already in place. Icons
     /// left of the post go first, so hiding makes room before showing needs it.
     static func moves<ID: Hashable>(from current: [ID], to target: [ID], post: ID) -> [Move<ID>] {
-        let place = Dictionary(uniqueKeysWithValues: current.enumerated().map { ($1, $0) })
+        let place = Dictionary(current.enumerated().map { ($1, $0) }) { first, _ in first }
         let target = target.filter { place[$0] != nil }
         guard let postIndex = target.firstIndex(of: post), let postPlace = place[post] else { return [] }
         let left = target[..<postIndex], right = target[(postIndex + 1)...]

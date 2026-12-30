@@ -11,7 +11,10 @@ struct MenuBarItem: Identifiable {
         case notShowing
     }
 
+    /// Its name within all the icons. Separate apps can share a bundle ID, so
+    /// `baseID` may need a number after it (see `MenuBarScanner.numbered`).
     var id: String
+    let baseID: String
     let element: AXUIElement
     let pid: pid_t
     let bundleID: String?
@@ -21,10 +24,20 @@ struct MenuBarItem: Identifiable {
     /// Accessibility description, often empty for third-party items.
     let label: String?
     /// Position and size in screen coordinates (top-left origin).
-    let frame: CGRect
+    var frame: CGRect
     /// The window holding it in the menu bar: the icon plus the space macOS
     /// leaves around it. Nil if macOS isn't drawing it.
-    let window: CGRect?
+    var window: CGRect?
+    /// That window's number, which stays the same however the icon moves.
+    var windowID: CGWindowID?
+    /// What it takes to find the icon again and click it.
+    var handle: Handle { Handle(element: element, window: windowID) }
+
+    struct Handle: @unchecked Sendable {
+        let element: AXUIElement
+        let window: CGWindowID?
+    }
+
     var isInMenuBar: Bool { window != nil }
     /// How much of the bar it takes up.
     var barWidth: CGFloat { window?.width ?? frame.width }
@@ -34,6 +47,12 @@ struct MenuBarItem: Identifiable {
     /// An identifier (or saved key) without the status some apps add on later lines.
     static func stable(_ identifier: String) -> String {
         identifier.split(whereSeparator: \.isNewline).first.map(String.init) ?? identifier
+    }
+
+    /// A key from an earlier version, for an app without a bundle ID: it had the
+    /// app's process number in it, so it never matches anything again.
+    static func isProcessNumber(_ key: String) -> Bool {
+        key.prefix { $0 != "#" }.allSatisfy(\.isNumber) && key.contains("#")
     }
 
     /// Stable name for saving this icon's priority across launches.
@@ -48,10 +67,13 @@ struct MenuBarItem: Identifiable {
         identifier == "com.apple.menuextra.clock" || identifier == "com.apple.menuextra.controlcenter"
     }
 
-    /// Whether Perch can move this icon. The mic/camera indicator, Live
+    /// The sign that something is recording the screen or using the mic or camera.
+    var isRecordingSign: Bool { identifier == "com.apple.menuextra.audiovideo" }
+
+    /// Whether Perch can move this icon. The recording sign, Live
     /// Activities, the clock and Control Center are placed by macOS and won't move.
     var isMovable: Bool {
-        !isFixed && !isLiveActivity && identifier != "com.apple.menuextra.audiovideo"
+        !isFixed && !isLiveActivity && !isRecordingSign
     }
 
     var displayName: String {
@@ -93,6 +115,7 @@ struct MenuBarItem: Identifiable {
         "com.apple.menuextra.screenmirroring": "Screen Mirroring",
         "com.apple.menuextra.keyboardbrightness": "Keyboard Brightness",
         "com.apple.menuextra.nowplaying": "Now Playing",
+        "com.apple.menuextra.now-playing": "Now Playing",
         "com.apple.menuextra.siri": "Siri",
         "com.apple.menuextra.spotlight": "Spotlight",
         "com.apple.menuextra.textinput": "Input Sources",
@@ -117,6 +140,7 @@ struct MenuBarItem: Identifiable {
         "com.apple.menuextra.screenmirroring": "rectangle.on.rectangle",
         "com.apple.menuextra.keyboardbrightness": "light.max",
         "com.apple.menuextra.nowplaying": "play.fill",
+        "com.apple.menuextra.now-playing": "play.fill",
         "com.apple.menuextra.siri": "waveform.circle",
         "com.apple.menuextra.spotlight": "magnifyingglass",
         "com.apple.menuextra.textinput": "keyboard",
@@ -127,5 +151,6 @@ struct MenuBarItem: Identifiable {
         "com.apple.menuextra.stagemanager": "squares.leading.rectangle",
         "com.apple.menuextra.hearing": "ear",
         "com.apple.menuextra.users": "person.crop.circle",
+        "com.apple.menuextra.user": "person.crop.circle",
     ]
 }

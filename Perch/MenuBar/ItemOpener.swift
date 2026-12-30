@@ -11,18 +11,18 @@ enum ItemOpener {
 
     /// Clicks the icon where it is, without moving the pointer.
     static func open(_ item: MenuBarItem) {
-        let element = item.element
+        let icon = item.handle
         Task {
             await IconMover.waitForButtons()
-            Task.detached(priority: .userInitiated) { press(element) }
+            Task.detached(priority: .userInitiated) { press(icon) }
         }
     }
 
     /// One real click. Never a second one to be sure: for some icons a click
     /// is an on/off switch (Background Sounds) or closes what the first opened.
-    nonisolated static func press(_ element: AXUIElement) {
-        if IconMover.click({ AX.frame(of: element) }) { return }
-        _ = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    nonisolated static func press(_ icon: MenuBarItem.Handle) {
+        if IconMover.click(icon) { return }
+        _ = AXUIElementPerformAction(icon.element, kAXPressAction as CFString)
     }
 
     /// For a hidden icon whose menu can't be copied: it comes into the menu
